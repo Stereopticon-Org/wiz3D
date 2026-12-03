@@ -6,6 +6,7 @@
 #include "ShaderHunter.h"                 // 0.5.0 hunt-mode OSD slot
 
 #include "..\S3DAPI\GlobalData.h"
+#include "..\S3DAPI\KeyboardHook.h"       // 0.4.4: FormatHotKey for the help overlay
 
 #include <d3dcompiler.h>
 #include <stdio.h>
@@ -829,30 +830,41 @@ void OSDRenderer::Render(ID3D11DeviceContext* ctx,
         // making them hard to read" / "you don't need to show the shaderlog
         // shortcut keys, only the one to enter the mode, as those buttons
         // only work when you're inside the mode").
-        static const wchar_t* lines[] = {
-            L"Numpad *",             L"Toggle stereo on / off",
-            L"Numpad +  /  -",       L"Separation (depth strength)",
-            L"Shift + Numpad +/-",   L"Screen Plane (where zero-parallax depth sits)",
-            L"Alt + Numpad +/-",     L"Convergence (quick comfort offset)",
-            L"Ctrl+Alt + Numpad +/-",L"Convergence fine (5x smaller step)",
-            L"Numpad 7 / 8 / 9",     L"Preset Low / Default / Strong",
-            L"Numpad /",             L"Toggle auto-focus",
-            L"Ctrl + Numpad /",      L"Toggle laser-sight crosshair",
-            L"Ctrl + F12",           L"Stereo screenshot",
-            L"Shift + F1",           L"Toggle this hotkey list",
-            L"Ctrl + F1",            L"Toggle OSD strip + FPS",
-            L"Ctrl + Numpad 0",      L"ShaderHunter: enter / exit hunt mode",
-            L"Ctrl + F5",            L"Reload BaseProfile.xml + reset preset values",
+        // 0.4.4: each row resolves to the user's actual binding via FormatHotKey,
+        // so TKL / remapped users see what they actually bound instead of the
+        // numpad defaults. Pairs (a, b) print "foo / bar"; single-key rows
+        // pass (EventId)-1 for b.
+        struct Row { EventId a; EventId b; const wchar_t* desc; };
+        static const Row rows[] = {
+            { TOGGLE_STEREO,              (EventId)-1,                L"Toggle stereo on / off" },
+            { INCREASE_STEREOBASE,        DECREASE_STEREOBASE,        L"Separation (depth strength)" },
+            { INCREASE_ZPS,               DECREASE_ZPS,               L"Screen Plane (zero-parallax depth)" },
+            { INCREASE_CONVERGENCE_SHIFT, DECREASE_CONVERGENCE_SHIFT, L"Convergence (quick offset)" },
+            { INCREASE_CONVERGENCE_SHIFT_FINE, DECREASE_CONVERGENCE_SHIFT_FINE, L"Convergence fine (5x smaller step)" },
+            { SET_PRESET_1,               SET_PRESET_3,               L"Preset Low / Default / Strong" },
+            { TOGGLE_AUTOFOCUS,           (EventId)-1,                L"Toggle auto-focus" },
+            { TOGGLE_LASER_SIGHT,         (EventId)-1,                L"Toggle laser-sight crosshair" },
+            { SCREENSHOT,                 (EventId)-1,                L"Stereo screenshot" },
+            { TOGGLE_HOTKEY,              (EventId)-1,                L"Toggle this hotkey list" },
+            { TOGGLE_SHOW_OSD,            (EventId)-1,                L"Toggle OSD strip + FPS" },
+            { TOGGLE_SHADER_HUNT,         (EventId)-1,                L"ShaderHunter: enter / exit hunt mode" },
+            { RELOAD_BASE_PROFILE,        (EventId)-1,                L"Reload BaseProfile.xml + reset presets" },
         };
         int row = 72;
         const int rowH = 32;
         const int keyX = 32, valueX = 240;
-        for (int i = 0; i < _countof(lines); i += 2) {
+        for (const Row& r : rows) {
+            char aBuf[64] = {}, bBuf[64] = {};
+            FormatHotKey(r.a, aBuf, sizeof(aBuf));
+            if (r.b != (EventId)-1) FormatHotKey(r.b, bBuf, sizeof(bBuf));
+            wchar_t keyText[160];
+            if (bBuf[0]) _snwprintf_s(keyText, _TRUNCATE, L"%hs  /  %hs", aBuf, bBuf);
+            else         _snwprintf_s(keyText, _TRUNCATE, L"%hs", aBuf);
             RECT k = { keyX,   row, valueX - 8,  row + rowH };
             RECT v = { valueX, row, s.w - 20,    row + rowH };
-            s.DrawTextLine(lines[i],     k, m_fontHelpBody.font, RGB(180, 220, 255),
+            s.DrawTextLine(keyText, k, m_fontHelpBody.font, RGB(180, 220, 255),
                        DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
-            s.DrawTextLine(lines[i + 1], v, m_fontHelpBody.font, RGB(230, 230, 230),
+            s.DrawTextLine(r.desc,  v, m_fontHelpBody.font, RGB(230, 230, 230),
                        DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
             row += rowH;
         }
