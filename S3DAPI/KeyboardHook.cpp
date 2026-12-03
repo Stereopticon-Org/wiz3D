@@ -25,6 +25,88 @@ S3DAPI_API KeyboardHook gKbdHook;
 DWORD KeyboardHook::m_KeyRepeatRate = 30;
 DWORD KeyboardHook::m_KeyRepeatDelay = 250;
 
+namespace
+{
+// Low-byte VK code -> display name. The mapping hits the keys actually bound
+// in gInfo.hotKeyList[] -- numpad, F-keys, brackets/semicolon/l for the
+// presenter sleep/flush keys, PrintScreen for the stereo screenshot. Anything
+// else falls back to a bare hex.
+const char* VkName(unsigned vk)
+{
+    switch (vk)
+    {
+    case VK_MULTIPLY:   return "Num *";
+    case VK_ADD:        return "Num +";
+    case VK_SUBTRACT:   return "Num -";
+    case VK_DIVIDE:     return "Num /";
+    case VK_DECIMAL:    return "Num .";
+    case VK_NUMPAD0:    return "Num 0";
+    case VK_NUMPAD1:    return "Num 1";
+    case VK_NUMPAD2:    return "Num 2";
+    case VK_NUMPAD3:    return "Num 3";
+    case VK_NUMPAD4:    return "Num 4";
+    case VK_NUMPAD5:    return "Num 5";
+    case VK_NUMPAD6:    return "Num 6";
+    case VK_NUMPAD7:    return "Num 7";
+    case VK_NUMPAD8:    return "Num 8";
+    case VK_NUMPAD9:    return "Num 9";
+    case VK_F1:         return "F1";
+    case VK_F2:         return "F2";
+    case VK_F3:         return "F3";
+    case VK_F4:         return "F4";
+    case VK_F5:         return "F5";
+    case VK_F6:         return "F6";
+    case VK_F7:         return "F7";
+    case VK_F8:         return "F8";
+    case VK_F9:         return "F9";
+    case VK_F10:        return "F10";
+    case VK_F11:        return "F11";
+    case VK_F12:        return "F12";
+    case VK_SNAPSHOT:   return "PrintScreen";
+    case VK_OEM_4:      return "[";          // US layout -- bracket
+    case VK_OEM_6:      return "]";
+    case VK_OEM_1:      return ";";
+    case 'L':           return "L";
+    default:            return nullptr;
+    }
+}
+}  // namespace
+
+bool S3DAPI_API FormatHotKey(EventId e, char* out, size_t cap)
+{
+    if (!out || !cap) return false;
+    out[0] = '\0';
+    if ((unsigned)e >= (unsigned)MAX_EVENTS) return false;
+    // Find the HotKeyList entry matching this event id.
+    const HotKeyInfo* hit = nullptr;
+    for (unsigned i = 0; i < _countof(gInfo.HotKeyList); ++i)
+        if (gInfo.HotKeyList[i].id == e) { hit = &gInfo.HotKeyList[i]; break; }
+    if (!hit || !hit->code) { strncpy_s(out, cap, "<unbound>", _TRUNCATE); return false; }
+
+    const DWORD code = hit->code;
+    const unsigned mod = (code >> 8) & 0xF;
+    const unsigned vk = code & 0xFF;
+    const char* name = VkName(vk);
+    char vkBuf[16];
+    if (!name) { _snprintf_s(vkBuf, _TRUNCATE, "0x%02X", vk); name = vkBuf; }
+
+    // Build "Ctrl + Alt + Shift + Num +".
+    out[0] = '\0';
+    bool any = false;
+    auto app = [&](const char* s)
+    {
+        if (any) strncat_s(out, cap, " + ", _TRUNCATE);
+        strncat_s(out, cap, s, _TRUNCATE);
+        any = true;
+    };
+    if (mod & 0x2) app("Ctrl");
+    if (mod & 0x4) app("Alt");
+    if (mod & 0x1) app("Shift");
+    if (mod & 0x8) app("Win");
+    app(name);
+    return true;
+}
+
 /************************************************************************/
 /* this function processes wizard hot keys								*/
 /************************************************************************/

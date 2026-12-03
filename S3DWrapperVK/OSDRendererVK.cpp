@@ -9,6 +9,7 @@
 #include "Layer.h"
 #include "ShaderHunterVK.h"
 #include "../S3DAPI/GlobalData.h"
+#include "../S3DAPI/KeyboardHook.h"
 #include <algorithm>
 #include <string.h>
 #include <wchar.h>
@@ -547,16 +548,24 @@ void UpdateSlots(OsdState* o, bool wantStatus, bool wantFps, bool wantHelp)
     }
     if (wantHelp && !o->helpDrawn)
     {
-        // DX11's list, less the hotkeys this wrapper has nothing behind.
-        static const wchar_t* const kLines[] = {
-            L"Numpad *",             L"Toggle stereo on / off",
-            L"Numpad +  /  -",       L"Separation (depth strength)",
-            L"Shift + Numpad +/-",   L"Screen Plane (where zero-parallax depth sits)",
-            L"Numpad 7 / 8 / 9",     L"Preset Low / Default / Strong",
-            L"Ctrl + F12",           L"Stereo screenshot",
-            L"Shift + F1",           L"Toggle this hotkey list",
-            L"Ctrl + F1",            L"Toggle OSD strip + FPS",
-            L"Ctrl + F5",            L"Reset preset values",
+        // 0.4.4: resolve each row to the user's actual binding via FormatHotKey.
+        // Previously the left-column strings were hardcoded Numpad defaults
+        // which looked wrong on TKL keyboards after the user remapped via
+        // Config.xml <Keys>. A pair of ranges (e.g. "+/-") prints both.
+        struct Row { EventId a; EventId b; const wchar_t* desc; };
+        static const Row kRows[] = {
+            { TOGGLE_STEREO,              (EventId)-1,                    L"Toggle stereo on / off" },
+            { INCREASE_STEREOBASE,        DECREASE_STEREOBASE,            L"Separation (depth strength)" },
+            { INCREASE_CONVERGENCE_SHIFT, DECREASE_CONVERGENCE_SHIFT,     L"Convergence shift" },
+            { SET_PRESET_1,               SET_PRESET_3,                   L"Preset Low / Default / Strong" },
+            { SCREENSHOT,                 (EventId)-1,                    L"Stereo screenshot" },
+            { TOGGLE_HOTKEY,              (EventId)-1,                    L"Toggle this hotkey list" },
+            { TOGGLE_SHOW_OSD,            (EventId)-1,                    L"Toggle OSD strip + FPS" },
+            { SWAP_EYES,                  (EventId)-1,                    L"Swap eyes" },
+            { TOGGLE_SHADER_HUNT,         (EventId)-1,                    L"Enter / exit shader hunt" },
+            { HUNT_PREV_SHADER,           HUNT_NEXT_SHADER,               L"Hunt: prev / next shader" },
+            { HUNT_CAPTURE_SHADER,        (EventId)-1,                    L"Hunt: capture current to .spv + .txt" },
+            { RELOAD_BASE_PROFILE,        (EventId)-1,                    L"Reload BaseProfile.xml" },
         };
         OsdSlot& s = o->slots[kHelp];
         SlotClear(s);
@@ -564,12 +573,19 @@ void UpdateSlots(OsdState* o, bool wantStatus, bool wantFps, bool wantHelp)
         SlotDrawText(s, L"wiz3D Hotkeys", title, o->fontHelp, RGB(255, 255, 255), DT_LEFT | kLine);
         const int rowH = 32, keyX = 32, valueX = 240;
         int row = 72;
-        for (int i = 0; i < (int)_countof(kLines); i += 2, row += rowH)
+        for (const Row& r : kRows)
         {
+            char aBuf[64] = {}, bBuf[64] = {};
+            FormatHotKey(r.a, aBuf, sizeof(aBuf));
+            if (r.b != (EventId)-1) FormatHotKey(r.b, bBuf, sizeof(bBuf));
+            wchar_t keyText[160];
+            if (bBuf[0]) _snwprintf_s(keyText, _TRUNCATE, L"%hs  /  %hs", aBuf, bBuf);
+            else         _snwprintf_s(keyText, _TRUNCATE, L"%hs", aBuf);
             const RECT k = { keyX, row, valueX - 8, row + rowH };
             const RECT v = { valueX, row, s.w - 20, row + rowH };
-            SlotDrawText(s, kLines[i], k, o->fontHelpBody, RGB(180, 220, 255), DT_LEFT | kLine);
-            SlotDrawText(s, kLines[i + 1], v, o->fontHelpBody, RGB(230, 230, 230), DT_LEFT | kLine);
+            SlotDrawText(s, keyText, k, o->fontHelpBody, RGB(180, 220, 255), DT_LEFT | kLine);
+            SlotDrawText(s, r.desc,  v, o->fontHelpBody, RGB(230, 230, 230), DT_LEFT | kLine);
+            row += rowH;
         }
         o->helpDrawn = true;
     }

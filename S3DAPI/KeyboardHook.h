@@ -51,3 +51,11 @@ private:
 };
 
 extern S3DAPI_API KeyboardHook gKbdHook;
+
+// 0.4.4: resolve a HotKeyList event to the user's current binding, formatted
+// for display. Reads `gInfo.HotKeyList[]` so the string reflects any Config
+// .xml <Keys> override. Encoding is (modifier<<8 | VK), modifier bits:
+//   0x1 = Shift, 0x2 = Ctrl, 0x4 = Alt, 0x8 = Win  (pre-shift)
+// Example outputs: "Num *", "Ctrl + Num 0", "Alt + Num +", "F1", "[", "<unbound>".
+// Returns false when the event has no entry or code == 0.
+bool S3DAPI_API FormatHotKey(EventId e, char* out, size_t cap);
