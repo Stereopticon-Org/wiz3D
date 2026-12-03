@@ -63,6 +63,8 @@ struct VkSwitches
     bool  VKScreenUvVaryings      = false;  // screen-uv varyings fma(x * (1/w), k, c) shift with gl_Position
     bool  VKFroxelLookups         = false;  // FS froxel-volume lookups read at the right eye's uv
     bool  VKFragCoordRays         = false;  // uv-ray rule for the pixel's own uv (needs VKComputeRemap 4)
+    bool  VKWaterReflections      = false;  // refracting surfaces light and march reflections from this eye (level 4)
+    bool  VKFarPlaneRays          = false;  // FS view rays from the far plane, and points along them, take the right eye's x
     bool  VKFroxelCornerRays      = false;  // volume builders placing cells by corner rays: the right run's own frustum
     bool  VKDepthSprites          = false;  // w == 1 sprites tested against depth move by their own depth's parallax
     bool  VKOcclusionBothEyes     = false;  // occlusion queries count both eyes through twin pools
@@ -70,7 +72,7 @@ struct VkSwitches
     bool  VKStereoDLSS            = true;   // a DLSS-SR feature twin per eye at the NGX boundary (NgxVK.cpp)
     bool  VKStereoDLSSMvTwin      = true;   // 0.4.5: a per-eye motion-vector twin for the right DLSS-SR evaluate (constant-convergence x-shift copy)
     bool  VKWeaveGpuSync          = true;   // the SR weave's stages wait on the GPU (a shared D3D11 fence), not the CPU
-    bool  VKFrameGen              = true;   // DLSS-G over Streamline: both eyes squeezed into one image (FrameGenVK.cpp)
+    bool  VKFrameGen              = true;   // DLSS-G: over Streamline both eyes squeezed into one image (FrameGenVK.cpp), else a feature per eye (NgxVK.cpp)
     bool  VKShadowAtlasByShape    = true;   // shadow atlases are picked by shape, not area, and stay mono
     int   VKDumpModifiedShaders   = 0;      // 1: dump original and patched SPIR-V; 2: also the twins
 };

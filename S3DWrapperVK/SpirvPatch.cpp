@@ -77,6 +77,7 @@ struct Ids
     uint32_t tPtrOutVec4 = 0, tPtrUniFloat = 0;
     uint32_t cFloat0 = 0, cFloat1 = 0, cInt0 = 0, cInt1 = 0, cInt2 = 0, cMember = 0;
     uint32_t cEps = 0, cNegEps = 0;
+    uint32_t cFarK = 0;       // 0.9999: z and w this close are the far plane (a sky drawn small at infinity)
     uint32_t cVmZ = 0, cVmSep = 0, cVmConv = 0;   // VKViewModelClipZ and its scales; 0 when off
     uint32_t vParams = 0;
     uint32_t posVar = 0;      // gl_PerVertex block variable (case a)
@@ -104,11 +105,27 @@ uint32_t EmitShiftAmount(Builder& b, const Ids& id, uint32_t w, uint32_t& next, 
         b.Emit(spv::Op::OpSelect, { id.tFloat, sep, vm, sVm, sepAll });
         b.Emit(spv::Op::OpSelect, { id.tFloat, conv, vm, cVm, convAll });
     }
-    // w floored at wMin (VKNearClamp): everything nearer gets wMin's parallax; wMin = 0 is a no-op.
-    const uint32_t pMin = NewId(), wMin = NewId(), below = NewId(), wc = NewId();
+    // A vertex on the far plane (z = w) is at infinity whatever its w: the far-field shift, no convergence term. Skies are
+    // drawn so near the camera. Not z > w as well: with reversed depth that is the slab before the near plane.
+    if (z && id.cFarK)
+    {
+        const uint32_t wk = NewId(), past = NewId(), zk = NewId(), within = NewId(), atFar = NewId(), c2 = NewId();
+        b.Emit(spv::Op::OpFMul, { id.tFloat, wk, w, id.cFarK });
+        b.Emit(spv::Op::OpFOrdGreaterThanEqual, { id.tBool, past, z, wk });
+        b.Emit(spv::Op::OpFMul, { id.tFloat, zk, z, id.cFarK });
+        b.Emit(spv::Op::OpFOrdLessThanEqual, { id.tBool, within, zk, w });
+        b.Emit(spv::Op::OpLogicalAnd, { id.tBool, atFar, past, within });
+        b.Emit(spv::Op::OpSelect, { id.tFloat, c2, atFar, id.cFloat0, conv });
+        conv = c2;
+    }
+    // w floored at wMin (VKNearClamp): everything nearer gets wMin's parallax. With none set (0) a vertex behind the camera
+    // keeps its negative w, or triangles that pass under the viewer bend and part from their neighbours.
+    const uint32_t pMin = NewId(), wMin = NewId(), under = NewId(), set = NewId(), below = NewId(), wc = NewId();
     b.Emit(spv::Op::OpAccessChain, { id.tPtrUniFloat, pMin, id.vParams, id.cInt2 });
     b.Emit(spv::Op::OpLoad, { id.tFloat, wMin, pMin });
-    b.Emit(spv::Op::OpFOrdLessThan, { id.tBool, below, w, wMin });
+    b.Emit(spv::Op::OpFOrdLessThan, { id.tBool, under, w, wMin });
+    b.Emit(spv::Op::OpFOrdGreaterThan, { id.tBool, set, wMin, id.cFloat0 });
+    b.Emit(spv::Op::OpLogicalAnd, { id.tBool, below, under, set });
     b.Emit(spv::Op::OpSelect, { id.tFloat, wc, below, wMin, w });
     const uint32_t diff = NewId(), shift = NewId();
     b.Emit(spv::Op::OpFSub, { id.tFloat, diff, wc, conv });
@@ -143,7 +160,7 @@ void EmitShift(Builder& b, const Ids& id, uint32_t& next, uint32_t wComp = 3, ui
     if (wVar) { wSrc = NewId(); b.Emit(spv::Op::OpLoad, { id.tVec4, wSrc, wVar }); }
     b.Emit(spv::Op::OpCompositeExtract, { id.tFloat, w, wSrc, wComp });
     uint32_t z = 0;
-    if (id.cVmZ && xComp == 0 && wComp == 3 && !wVar) { z = NewId(); b.Emit(spv::Op::OpCompositeExtract, { id.tFloat, z, pos, 2 }); }
+    if (xComp == 0 && wComp == 3 && !wVar) { z = NewId(); b.Emit(spv::Op::OpCompositeExtract, { id.tFloat, z, pos, 2 }); }
     const uint32_t applied = EmitShiftAmount(b, id, w, next, z);
     const uint32_t nx = NewId(), npos = NewId();
     b.Emit(spv::Op::OpFAdd, { id.tFloat, nx, x, applied });
@@ -519,9 +536,109 @@ bool PatchSpirv(const uint32_t* code, size_t n, const SpirvRules& rules, std::ve
             }
         }
     }
+    // Compiled shaders (o.screenPos = o.pos = clip): a whole store of the very value Position gets, into an Output vec4
+    // variable or an Output block's vec4 member, is a clip copy too.
+    std::vector<std::pair<uint32_t, uint32_t>> posMembers;   // (Output block variable, member constant)
+    std::vector<std::pair<uint32_t, uint32_t>> prevMembers;  // previous-frame clip copies, as posMembers
+    std::vector<uint32_t> prevVars;
+    if (screenRead && !mesh)
+    {
+        std::unordered_map<uint32_t, uint32_t> ptrPointee, varPtr;
+        std::unordered_set<uint32_t> structs, outVec4Vars;
+        for (const Inst& in : m.insts)
+        {
+            if (in.op == spv::Op::OpTypeStruct) structs.insert(in.w[1]);
+            else if (in.op == spv::Op::OpTypePointer && in.w[2] == (uint32_t)spv::StorageClass::Output) ptrPointee[in.w[1]] = in.w[3];
+            else if (in.op == spv::Op::OpVariable && in.w[3] == (uint32_t)spv::StorageClass::Output)
+            {
+                varPtr[in.w[2]] = in.w[1];
+                if (in.w[1] == id.tPtrOutVec4) outVec4Vars.insert(in.w[2]);
+            }
+        }
+        auto outBlock = [&](uint32_t var) {
+            auto p = varPtr.find(var);
+            return var != id.posVar && p != varPtr.end() && ptrPointee.count(p->second) && structs.count(ptrPointee[p->second]) != 0; };
+        std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> memberChain;   // chain -> (block variable, member)
+        std::unordered_set<uint32_t> posWhole;                                     // chains to Position itself
+        for (const Inst& in : m.insts)
+            if ((in.op == spv::Op::OpAccessChain || in.op == spv::Op::OpInBoundsAccessChain) && in.count == 5 && in.w[1] == id.tPtrOutVec4)
+            {
+                if (id.posVar && in.w[3] == id.posVar) posWhole.insert(in.w[2]);
+                else if (outBlock(in.w[3])) memberChain[in.w[2]] = { in.w[3], in.w[4] };
+            }
+        // x and w are all the shift reads and writes: a value that only re-inserts y or z (a depth bias) is the same copy.
+        std::unordered_map<uint32_t, const Inst*> inserts;
+        for (const Inst& in : m.insts)
+            if (in.op == spv::Op::OpCompositeInsert && in.count == 6 && in.w[5] != 0 && in.w[5] != 3) inserts[in.w[2]] = &in;
+        // The same vector built twice from the same values is the same value (gl_Position and its clip copy, each a
+        // Bitcast(CompositeConstruct(phis))): equal op, type and operands map to the first such id.
+        std::map<std::vector<uint32_t>, uint32_t> firstOf;
+        std::unordered_map<uint32_t, uint32_t> same;
+        for (const Inst& in : m.insts)
+        {
+            if (in.op != spv::Op::OpCompositeConstruct && in.op != spv::Op::OpBitcast) continue;
+            std::vector<uint32_t> key{ (uint32_t)in.op, in.w[1] };
+            for (uint32_t k = 3; k < in.count; ++k) { auto s = same.find(in.w[k]); key.push_back(s != same.end() ? s->second : in.w[k]); }
+            auto f = firstOf.emplace(key, in.w[2]);
+            if (!f.second) same[in.w[2]] = f.first->second;
+        }
+        auto core = [&](uint32_t v) {
+            for (int g = 0; g < 8; ++g) { auto it = inserts.find(v); if (it == inserts.end()) break; v = it->second->w[4]; }
+            auto s = same.find(v);
+            return s != same.end() ? s->second : v; };
+        // Every value Position is given (a culled path may store a degenerate one first), constants aside: a translator
+        // may start Position and every other output from the same (0, 0, 0, 1).
+        std::unordered_set<uint32_t> posVals, constants;
+        for (const Inst& in : m.insts)
+        {
+            if (in.op == spv::Op::OpConstantComposite || in.op == spv::Op::OpConstantNull || in.op == spv::Op::OpUndef) constants.insert(in.w[2]);
+            if (in.op == spv::Op::OpStore && in.count >= 3 && (posWhole.count(in.w[1]) || (id.posDirect && in.w[1] == id.posDirect)) && !constants.count(core(in.w[2])))
+                posVals.insert(core(in.w[2]));
+        }
+        for (const Inst& in : m.insts)
+        {
+            if (in.op != spv::Op::OpStore || in.count < 3 || !posVals.count(core(in.w[2]))) continue;
+            auto mc = memberChain.find(in.w[1]);
+            if (mc != memberChain.end() && std::find(posMembers.begin(), posMembers.end(), mc->second) == posMembers.end())
+                posMembers.push_back(mc->second);
+            else if (outVec4Vars.count(in.w[1]) && in.w[1] != id.posDirect &&
+                     std::find(posVaryings.begin(), posVaryings.end(), in.w[1]) == posVaryings.end())
+                posVaryings.push_back(in.w[1]);
+        }
+        // A previous-frame clip copy, M' * P with P the very vector Position's clip multiply M * P read: it moves with the
+        // clip copies, so a motion vector taken between the two keeps no eye shift.
+        std::unordered_map<uint32_t, const Inst*> muls, phis, anyInsert;
+        for (const Inst& in : m.insts)
+        {
+            if (in.op == spv::Op::OpMatrixTimesVector && in.count == 5) muls[in.w[2]] = &in;
+            else if (in.op == spv::Op::OpPhi) phis[in.w[2]] = &in;
+            else if (in.op == spv::Op::OpCompositeInsert && in.count >= 6) anyInsert[in.w[2]] = &in;
+        }
+        std::unordered_set<uint32_t> clipOperands, seenVals;
+        std::function<void(uint32_t, int)> toClipMul = [&](uint32_t v, int depth)
+        {
+            if (depth > 12 || !seenVals.insert(v).second) return;
+            if (auto mu = muls.find(v); mu != muls.end()) { clipOperands.insert(mu->second->w[4]); return; }
+            if (auto ph = phis.find(v); ph != phis.end())
+                for (uint16_t k = 3; k + 1 < ph->second->count; k += 2) toClipMul(ph->second->w[k], depth + 1);
+            if (auto ins = anyInsert.find(v); ins != anyInsert.end()) toClipMul(ins->second->w[4], depth + 1);
+        };
+        for (uint32_t v : posVals) toClipMul(v, 0);
+        for (const Inst& in : m.insts)
+        {
+            if (in.op != spv::Op::OpStore || in.count < 3 || posVals.count(core(in.w[2]))) continue;
+            auto mu = muls.find(in.w[2]);
+            if (mu == muls.end() || !clipOperands.count(mu->second->w[4])) continue;
+            auto mc = memberChain.find(in.w[1]);
+            if (mc != memberChain.end() && std::find(prevMembers.begin(), prevMembers.end(), mc->second) == prevMembers.end())
+                prevMembers.push_back(mc->second);
+            else if (outVec4Vars.count(in.w[1]) && std::find(prevVars.begin(), prevVars.end(), in.w[1]) == prevVars.end())
+                prevVars.push_back(in.w[1]);
+        }
+    }
 
-    const unsigned clipVaryings = (unsigned)posVaryings.size();
-    if (!forceVaryings) posVaryings.clear();
+    const unsigned clipVaryings = (unsigned)(posVaryings.size() + posMembers.size());
+    if (!forceVaryings || !clipVaryings) { posVaryings.clear(); posMembers.clear(); prevMembers.clear(); prevVars.clear(); }
 
     // Last frame's clip position: x and y jittered as J*W where gl_Position takes J*w, with W stored in an output too
     // (in the same output, or across components of two).
@@ -1166,6 +1283,7 @@ bool PatchSpirv(const uint32_t* code, size_t n, const SpirvRules& rules, std::ve
     for (size_t i = 0; i < projVaryings.size(); ++i) { projK[i] = NewId(); types.Emit(spv::Op::OpConstant, { id.tFloat, projK[i], FloatBits(projVaryings[i].second) }); }
     id.cEps = NewId();    types.Emit(spv::Op::OpConstant, { id.tFloat, id.cEps, FloatBits(Vk().VKUnitWEpsilon) });
     id.cNegEps = NewId(); types.Emit(spv::Op::OpConstant, { id.tFloat, id.cNegEps, FloatBits(-Vk().VKUnitWEpsilon) });
+    id.cFarK = NewId();   types.Emit(spv::Op::OpConstant, { id.tFloat, id.cFarK, FloatBits(0.9999f) });
     if (Vk().VKViewModelClipZ > 0.f)
     {
         id.cVmZ = NewId();    types.Emit(spv::Op::OpConstant, { id.tFloat, id.cVmZ, FloatBits(Vk().VKViewModelClipZ) });
@@ -1500,6 +1618,30 @@ bool PatchSpirv(const uint32_t* code, size_t n, const SpirvRules& rules, std::ve
             vid.posDirect = vy;
             EmitShift(func, vid, next);
         }
+        for (const auto& pm : posMembers)
+        {
+            Ids vid = id;
+            vid.posVar = pm.first;
+            vid.cMember = pm.second;
+            vid.posDirect = 0;
+            EmitShift(func, vid, next);
+        }
+        // Previous-frame clip copies take the same shift at their own w (the right eye's last frame).
+        for (const auto& pm : prevMembers)
+        {
+            Ids vid = id;
+            vid.posVar = pm.first;
+            vid.cMember = pm.second;
+            vid.posDirect = 0;
+            EmitShift(func, vid, next);
+        }
+        for (uint32_t vy : prevVars)
+        {
+            Ids vid = id;
+            vid.posVar = 0;
+            vid.posDirect = vy;
+            EmitShift(func, vid, next);
+        }
         for (const PrevClip& pc : prevClipVaryings)
         {
             Ids vid = id;
@@ -1588,10 +1730,11 @@ bool PatchSpirv(const uint32_t* code, size_t n, const SpirvRules& rules, std::ve
         {
             // A whole vertex: x moves before the store.
             Builder b;
-            const uint32_t x = next++, w = next++, nx = next++, nv = next++;
+            const uint32_t x = next++, w = next++, z = next++, nx = next++, nv = next++;
             b.Emit(spv::Op::OpCompositeExtract, { id.tFloat, x, in.w[2], 0 });
             b.Emit(spv::Op::OpCompositeExtract, { id.tFloat, w, in.w[2], 3 });
-            const uint32_t applied = EmitShiftAmount(b, id, w, next);
+            b.Emit(spv::Op::OpCompositeExtract, { id.tFloat, z, in.w[2], 2 });
+            const uint32_t applied = EmitShiftAmount(b, id, w, next, z);
             b.Emit(spv::Op::OpFAdd, { id.tFloat, nx, x, applied });
             b.Emit(spv::Op::OpCompositeInsert, { id.tVec4, nv, nx, in.w[2], 0 });
             out.insert(out.end(), b.out.begin(), b.out.end());
@@ -1660,12 +1803,14 @@ bool PatchSpirv(const uint32_t* code, size_t n, const SpirvRules& rules, std::ve
 }
 
 
-// (set << 32 | binding) of every storage buffer the module can write, for the dispatch-replay gate: HLSL-derived
-// SPIR-V marks read-only buffers NonWritable on the variable or on every block member.
-void AnalyzeStorageWrites(const uint32_t* code, size_t words, std::vector<uint64_t>& out)
+// (set << 32 | binding) of every storage buffer the module can write (HLSL marks read-only ones NonWritable, the variable
+// or every member). counts: atomics on buffers and no storage image, so a second run only counts again.
+void AnalyzeStorageWrites(const uint32_t* code, size_t words, std::vector<uint64_t>& out, bool* counts)
 {
     Module m;
     if (!m.Parse(code, words)) return;
+    bool images = false;
+    std::unordered_map<uint32_t, uint32_t> typeOf;   // pointers: chains and variables
     std::unordered_map<uint32_t, uint32_t> setOf, bindingOf, ptrPointee, ptrClass;
     std::unordered_map<uint32_t, bool> bufferBlock, nonWritableVar;
     std::unordered_map<uint32_t, uint32_t> structMembers, nonWritableMembers, arrayElem;
@@ -1686,10 +1831,19 @@ void AnalyzeStorageWrites(const uint32_t* code, size_t words, std::vector<uint64
         case spv::Op::OpTypePointer: ptrPointee[in.w[1]] = in.w[3]; ptrClass[in.w[1]] = in.w[2]; break;
         case spv::Op::OpTypeImage:
             if (in.count > 7 && in.w[3] == (uint32_t)spv::Dim::Buffer && in.w[7] == 2) storageTexel.insert(in.w[1]);
+            else if (in.count > 7 && in.w[3] != (uint32_t)spv::Dim::SubpassData && in.w[7] == 2) images = true;
             break;
         case spv::Op::OpTypeArray: case spv::Op::OpTypeRuntimeArray: arrayElem[in.w[1]] = in.w[2]; break;
-        default: break;
+        case spv::Op::OpVariable: case spv::Op::OpAccessChain: case spv::Op::OpInBoundsAccessChain: typeOf[in.w[2]] = in.w[1]; break;
+        default:
+            if (in.op >= spv::Op::OpAtomicExchange && in.op <= spv::Op::OpAtomicXor && typeOf.count(in.w[3]))
+            {
+                auto c = ptrClass.find(typeOf[in.w[3]]);
+                *counts = *counts || (c != ptrClass.end() && (c->second == (uint32_t)spv::StorageClass::StorageBuffer || c->second == (uint32_t)spv::StorageClass::Uniform));
+            }
+            break;
         }
+    if (images) *counts = false;
     for (const Inst& in : m.insts)
     {
         if (in.op != spv::Op::OpVariable) continue;

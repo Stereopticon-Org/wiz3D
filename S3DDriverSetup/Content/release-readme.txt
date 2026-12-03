@@ -64,7 +64,7 @@ driver patterns; pick the one that matches the game you're setting up.
 2. Do NOT run the game as administrator: the Vulkan loader then ignores
    the wiz3D layer and the game runs in 2D.
 3. If the folder already holds a vulkan-1.dll (The Last Guardian, inFAMOUS
-   Second Son), rename it as a backup and use the wiz3D one.
+   Second Son, No Man's Sky), rename it as a backup and use the wiz3D one.
 4. Hosts that refuse or bypass a local vulkan-1.dll take every file EXCEPT
    vulkan-1.dll, and are started with two environment variables set:
      VK_ADD_LAYER_PATH=<folder holding VK_LAYER_wiz3D_stereo.json>
@@ -72,12 +72,16 @@ driver patterns; pick the one that matches the game you're setting up.
    - RPCS3: files in RPCS3's folder, started through a small .cmd script.
    - KytyPS5 (Demon's Souls): files in <KytyPS5>\wiz3D\, variables in
      launch.json, and a 3D shader precompile run once.
+   - Ocarina of Time Remake, native ports: Triforce takes the files next to
+     Triforce.exe, Longshot in a wiz3D\ subfolder. Start each through its
+     own .cmd script (Triforce_3d.cmd, Longshot_3D.cmd), not the .exe.
    The scripts, the launch.json lines and the precompile steps are in
    wiki\API-Vulkan.md (https://github.com/Stereopticon-Org/wiz3D/wiki).
 5. Turn pipeline binary caches off where the host has one (God of War III:
    "pipeline_binary_cache": false in settings.json), or shader fixes are
    ignored. DOOM Eternal: turn "Present From Compute" off. Shadow of the
-   Colossus: turn the atmospheric fog effect off in the launcher.
+   Colossus: turn the atmospheric fog effect off in the launcher. Astro
+   Bot: let the Windows page file grow to 32 GB or more.
 6. (Optional) wiz3D_Config.xml: OutputMode SRWeave or HalfSBS. Other modes
    are shown as Half SBS under Vulkan. Wolfenstein II presents from a
    compute queue: it needs SRWeave, and shows no on-screen display.

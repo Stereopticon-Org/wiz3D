@@ -45,9 +45,9 @@ bool StereoParamsInit(DeviceData* d)
     lci.bindingCount = 0;
     if (d->CreateDescriptorSetLayout(d->device, &lci, nullptr, &d->emptySetLayout) != VK_SUCCESS) return false;
 
-    // Third set: the right eye with no vertex shift, for pinned draws that still reconstruct (fsSep kept: they read the
-    // shifted depth). widthSets: a pair of right-eye sets per viewport width after those three (StereoSetForWidth).
-    const uint32_t setCount = Traits().widthSets ? 3 + 2 * DeviceData::kWidthSets : 3;
+    // Third set: the right eye with no vertex shift, for pinned draws that still reconstruct (fsSep kept). widthSets: a
+    // pair per viewport width after those three (StereoSetForWidth). The last: at infinity (conv 0), for far-plane draws.
+    const uint32_t setCount = (Traits().widthSets ? 3 + 2 * DeviceData::kWidthSets : 3) + 1;
     VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, setCount }, { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, setCount } };
     VkDescriptorPoolCreateInfo pci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     pci.maxSets = setCount;
@@ -65,7 +65,8 @@ bool StereoParamsInit(DeviceData* d)
     d->stereoSetLeft = sets[0];
     d->stereoSetRight = sets[1];
     d->stereoSetRightNoShift = sets[2];
-    for (uint32_t i = 0; i + 3 < setCount; i += 2)
+    d->stereoSetRightFar = sets[setCount - 1];
+    for (uint32_t i = 0; i + 4 < setCount; i += 2)
     {
         d->stereoWidthRight[i / 2] = sets[3 + i];
         d->stereoWidthNoShift[i / 2] = sets[4 + i];
@@ -266,6 +267,10 @@ void StereoParamsUpdate(DeviceData* d)
         memcpy((char*)d->stereoMapped + d->stereoStride * (3 + 2 * i), right, 5 * sizeof(float));
         memcpy((char*)d->stereoMapped + d->stereoStride * (4 + 2 * i), rightNoShift, 5 * sizeof(float));
     }
+    // The far set, last: the right eye with conv 0, so x moves sep * w (the far field) at any w.
+    const uint32_t farAt = (d->stereoWidthRight[0] ? 3 + 2 * DeviceData::kWidthSets : 3);
+    float* rightFar = (float*)((char*)d->stereoMapped + d->stereoStride * farAt);
+    rightFar[0] = sep; rightFar[1] = 0.f; rightFar[2] = 0.f; rightFar[3] = eye; rightFar[4] = sep;
     Log("StereoParams: sep=%.6f conv=%.4f wMin=%.4f eye=%.4f (eyeShift=%.6f scale=%.3f active=%d)\n",
         sep, conv, wMin, eye, eyeShift, Vk().VKSeparationScale, (int)now.StereoActive);
 }

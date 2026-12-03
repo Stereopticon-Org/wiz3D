@@ -213,7 +213,7 @@ unsigned RepointLearnedSets(DeviceData* d, bool apply, unsigned* forced)
         for (UboRef& r : info.ubos)
         {
             VkBuffer sib = VK_NULL_HANDLE, cs;
-            const RightSource src = ConstantsRightSource(d, info.layout, r.binding, r.buffer, &sib);
+            const RightSource src = ConstantsRightSource(d, info.layout, r.binding, r.buffer, &sib, r.range);
             if (src == RightSource::Game) continue;
             // claimMirror: a claim key's cached binding moves to the claim sibling, whatever it referenced before,
             // and a binding left on the claim sibling by a dropped key moves back to the shared one.
@@ -619,7 +619,7 @@ static void MirrorWrites(DeviceData* d, uint32_t count, const VkWriteDescriptorS
                 for (uint32_t k = 0; k < w.descriptorCount; ++k)
                 {
                     VkBuffer sib;
-                    if (ConstantsRightSource(d, info.layout, w.dstBinding, w.pBufferInfo[k].buffer, &sib) != RightSource::Game)
+                    if (ConstantsRightSource(d, info.layout, w.dstBinding, w.pBufferInfo[k].buffer, &sib, w.pBufferInfo[k].range) != RightSource::Game)
                     {
                         bufArena[slot.base + k].buffer = sib;
                         for (UboRef& r : info.ubos)

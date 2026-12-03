@@ -13,6 +13,7 @@
 #include <string.h>
 #include <vector>
 #include <map>
+#include <set>
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -25,6 +26,13 @@ namespace wiz3d { namespace vk {
 namespace {
 
 struct Ins { size_t at; uint16_t n; spv::Op op; uint32_t block; };
+
+// A clamp in any spelling: a translator writes clamp(x, lo, hi) as FClamp, NClamp or min(max(x, lo), hi), N or F.
+bool IsClamp(uint32_t inst)
+{
+    return inst == GLSLstd450FClamp || inst == GLSLstd450NClamp || inst == GLSLstd450FMin || inst == GLSLstd450FMax ||
+           inst == GLSLstd450NMin || inst == GLSLstd450NMax;
+}
 
 struct Cs
 {
@@ -231,7 +239,7 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
     const bool wide = rules.wide, uvRays = rules.uvRays, storeCamera = rules.storeCamera, counters = rules.counters;
     const bool tiledLights = rules.tiledLights, rayRows = rules.rayRows, softRead = rules.softRead, viewRows = rules.viewRows;
     const bool flareX = rules.flareX, uvAffine = rules.uvAffine, froxelLookups = rules.froxelLookups, fragRays = rules.fragRays;
-    const bool cornerRays = rules.cornerRays;
+    const bool cornerRays = rules.cornerRays, fmaRows = rules.fmaRows;
     counts = ComputeRemapCounts();
     if (words < 5 || code[0] != spv::MagicNumber) return false;
     Cs m;
@@ -316,7 +324,7 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
         !(froxelLookups && fragment)) || firstType == SIZE_MAX || firstFunc == SIZE_MAX) return false;
     // Fragment shaders only when they store into images (box decals writing G-buffer layers after rebuilding the
     // pixel's position from depth); a colour-output composite keeps its camera.
-    if (fragment && !storageWrite && !wide && !froxelLookups && !fragRays) return false;
+    if (fragment && !storageWrite && !wide && !froxelLookups && !fragRays && !fmaRows) return false;
 
     // FragCoord.w, a component load or an extract; its pointer type and index, or vector type, to read it again.
     uint32_t fwPtrType = 0, fwIndex = 0, fwVecType = 0;
@@ -395,8 +403,11 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
         }
         case spv::Op::OpSelect:
         {
+            // The denormal flush keeps its value's taint; a saturating clamp (x >= 2^32 ? ~0u : uint(x)) keeps its
+            // value's, not the constant's.
             spv::Op top; const uint32_t* tt = m.At(i[4], &top);
-            t = m.T((tt && top == spv::Op::OpBitwiseAnd && tt[3] == i[5]) ? i[5] : i[4]);
+            const bool constTrue = m.iconst.count(i[4]) || m.fconst.count(i[4]);
+            t = m.T(((tt && top == spv::Op::OpBitwiseAnd && tt[3] == i[5]) || constTrue) ? i[5] : i[4]);
             break;
         }
         case spv::Op::OpFMul:
@@ -943,8 +954,7 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
                         op == spv::Op::OpImageFetch)
                     { if (i[4] == id) return true; continue; }
                     const bool glslArith = op == spv::Op::OpExtInst && i[3] == m.glsl &&
-                        (i[4] == GLSLstd450Fma || i[4] == GLSLstd450FClamp || i[4] == GLSLstd450FMin || i[4] == GLSLstd450FMax ||
-                         i[4] == GLSLstd450Floor || i[4] == GLSLstd450Fract);
+                        (i[4] == GLSLstd450Fma || IsClamp(i[4]) || i[4] == GLSLstd450Floor || i[4] == GLSLstd450Fract);
                     const bool arith = op == spv::Op::OpFAdd || op == spv::Op::OpFSub || op == spv::Op::OpFMul || op == spv::Op::OpFNegate ||
                         op == spv::Op::OpCompositeConstruct || op == spv::Op::OpCompositeExtract || op == spv::Op::OpVectorShuffle ||
                         op == spv::Op::OpBitcast || op == spv::Op::OpBitwiseXor || op == spv::Op::OpCopyObject || glslArith;
@@ -1072,7 +1082,7 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
                 case spv::Op::OpSelect:
                     return isConst(i[4]) ? axisOf(i[5], depth + 1) : isConst(i[5]) ? axisOf(i[4], depth + 1) : -1;
                 case spv::Op::OpExtInst:
-                    if (i[3] == m.glsl && (i[4] == GLSLstd450Trunc || i[4] == GLSLstd450Floor || i[4] == GLSLstd450FClamp)) return axisOf(i[5], depth + 1);
+                    if (i[3] == m.glsl && (i[4] == GLSLstd450Trunc || i[4] == GLSLstd450Floor || (IsClamp(i[4]) && isConst(i[6])))) return axisOf(i[5], depth + 1);
                     return -1;
                 case spv::Op::OpLoad: { const uint8_t t = m.T(id); return t == 1 ? 0 : t == 2 ? 1 : -1; }
                 default: return -1;
@@ -1104,7 +1114,7 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
                     return true;
                 }
                 const bool glslArith = op == spv::Op::OpExtInst && i[3] == m.glsl &&
-                    (i[4] == GLSLstd450Fma || i[4] == GLSLstd450FAbs || i[4] == GLSLstd450FMax || i[4] == GLSLstd450FMin);
+                    (i[4] == GLSLstd450Fma || i[4] == GLSLstd450FAbs || IsClamp(i[4]));
                 if (op != spv::Op::OpFAdd && op != spv::Op::OpFSub && op != spv::Op::OpFMul && op != spv::Op::OpFNegate &&
                     op != spv::Op::OpBitwiseXor && !glslArith) return false;
                 bool ok = true;
@@ -1440,7 +1450,33 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
         e.Op(spv::Op::OpAccessChain, { tPtrCF, p, vCam, cI0, slot == 6 ? cI6 : cI7 });
         return p;
     };
-    if (uvRays && fragment && (shadowRead || (storeCamera && counters)))
+    // The blocks of main's code outside every branch and loop, up to its first return: each quad runs them whole (a
+    // derivative) and they dominate what follows.
+    auto topBlocks = [&]() -> std::unordered_set<uint32_t>
+    {
+        std::unordered_set<uint32_t> top;
+        uint32_t mainId = 0;
+        for (const Ins& in : m.ins) if (in.op == spv::Op::OpEntryPoint) { mainId = code[in.at + 2]; break; }
+        std::vector<uint32_t> merges;
+        bool inMain = false;
+        for (size_t k = firstFunc; k < m.ins.size(); ++k)
+        {
+            const spv::Op op = m.ins[k].op;
+            const uint32_t* i = code + m.ins[k].at;
+            if (!inMain) { inMain = op == spv::Op::OpFunction && i[2] == mainId; continue; }
+            if (op == spv::Op::OpFunctionEnd || op == spv::Op::OpReturn || op == spv::Op::OpKill) break;
+            if (op == spv::Op::OpLabel)
+            {
+                while (!merges.empty() && merges.back() == i[1]) merges.pop_back();
+                if (merges.empty()) top.insert(m.ins[k].block);
+            }
+            else if (op == spv::Op::OpSelectionMerge || op == spv::Op::OpLoopMerge) merges.push_back(i[1]);
+        }
+        return top;
+    };
+    // fmaRows: any colour FS of that form, a box decal rebuilding from depth as well as a shadow mask.
+    unsigned fwdProj = 0;
+    if ((uvRays || fmaRows) && fragment && (shadowRead || fmaRows || (storeCamera && counters)))
     {
         std::unordered_set<uint32_t> builtinVar;
         for (const Ins& in : m.ins)
@@ -1465,9 +1501,18 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
                 }
                 auto vc = m.varClass.find(base);
                 if (vc == m.varClass.end() || vc->second != (uint32_t)spv::StorageClass::Input) return false;
-                if (builtinVar.count(base)) return true;
+                if (builtinVar.count(base)) return !m.T(id) || (uvAffine && fragW(id));
                 if (comp > 3 || (var && var != base)) return false;
                 var = base; mask |= 1u << comp;
+                return true;
+            }
+            // Kyty loads the whole input, then extracts the component.
+            spv::Op lop; const uint32_t* l = op == spv::Op::OpCompositeExtract && (i[0] >> 16) == 5 ? m.At(i[3], &lop) : nullptr;
+            auto lc = l && lop == spv::Op::OpLoad ? m.varClass.find(l[3]) : m.varClass.end();
+            if (lc != m.varClass.end() && lc->second == (uint32_t)spv::StorageClass::Input && !builtinVar.count(l[3]))
+            {
+                if (i[4] > 3 || (var && var != l[3])) return false;
+                var = l[3]; mask |= 1u << i[4];
                 return true;
             }
             if (op != spv::Op::OpFAdd && op != spv::Op::OpFSub && op != spv::Op::OpFMul && op != spv::Op::OpFDiv &&
@@ -1479,9 +1524,42 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
         // 0 for x/w (or x: a lighting FS may skip w == 1), 1 for y; -1 otherwise.
         auto axisOf = [&](uint32_t v) -> int
         {
+            // The pixel's own x or y (FragCoord scaled to ndc: a box decal), by its pixel taint.
+            if (m.IsFloat(v) && (m.T(v) & 0x7F) == 1) return 0;
+            if (m.IsFloat(v) && (m.T(v) & 0x7F) == 2) return 1;
+            // Level 4: FragCoord.w beside a varying is the guest's perspective multiply, (1/w') * (v * w').
             uint32_t var = 0, mask = 0;
-            if (m.T(v) != 0 || !m.IsFloat(v) || !inputsOf(v, 0, var, mask) || !var) return -1;
+            if (!m.IsFloat(v) || !inputsOf(v, 0, var, mask) || !var) return -1;
             return (mask == 0x9u || mask == 0x1u) ? 0 : (mask == 0xAu || mask == 0x2u) ? 1 : -1;
+        };
+        // A matrix coefficient: a buffer load (level 4: its sign flipped too), or a component of a non-builtin input (a
+        // decal's per-draw matrix the VS hands down, the same at every corner).
+        auto coef = [&](uint32_t id) -> bool
+        {
+            if (const uint32_t* x = uvAffine ? m.Op(m.Strip(id), spv::Op::OpBitwiseXor) : nullptr)
+                if (auto c = m.iconst.find(x[4]); c != m.iconst.end() && c->second == 0x80000000u) id = x[3];
+            if (m.FromBuffer(id)) return true;
+            spv::Op op; const uint32_t* i = m.At(m.Strip(id), &op);
+            if (!i || op != spv::Op::OpCompositeExtract || (i[0] >> 16) != 5) return false;
+            const uint32_t* l = m.Op(i[3], spv::Op::OpLoad);
+            auto vc = l ? m.varClass.find(l[3]) : m.varClass.end();
+            return vc != m.varClass.end() && vc->second == (uint32_t)spv::StorageClass::Input && !builtinVar.count(l[3]);
+        };
+        // An image read's component (Kyty samples depth at the uv varying, so it carries no pixel taint).
+        std::function<bool(uint32_t, int)> sampled = [&](uint32_t id, int depth) -> bool
+        {
+            id = m.Strip(id);
+            spv::Op op; const uint32_t* i = m.At(id, &op);
+            if (!i || depth > 6) return false;
+            if (op == spv::Op::OpImageSampleImplicitLod || op == spv::Op::OpImageSampleExplicitLod || op == spv::Op::OpImageFetch ||
+                op == spv::Op::OpImageRead) return true;
+            if (op == spv::Op::OpCompositeExtract && (i[0] >> 16) == 5)
+            {
+                spv::Op cop; const uint32_t* c = m.At(i[3], &cop);
+                if (c && cop == spv::Op::OpCompositeConstruct && 3 + i[4] < (c[0] >> 16)) return sampled(c[3 + i[4]], depth + 1);
+                return sampled(i[3], depth + 1);
+            }
+            return false;
         };
         // A value re-emitted at instruction `at` when it is defined there or later: loads, their chains and offsets.
         std::function<uint32_t(uint32_t, size_t, Emit&, int)> clone = [&](uint32_t id, size_t at, Emit& e, int depth) -> uint32_t
@@ -1490,7 +1568,8 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
             if (d == m.def.end() || d->second < at || m.ins[d->second].op == spv::Op::OpVariable) return id;
             const Ins& in = m.ins[d->second];
             if (depth > 8 || (in.op != spv::Op::OpBitcast && in.op != spv::Op::OpCopyObject && in.op != spv::Op::OpLoad &&
-                in.op != spv::Op::OpAccessChain && in.op != spv::Op::OpInBoundsAccessChain && in.op != spv::Op::OpIAdd)) return 0;
+                in.op != spv::Op::OpAccessChain && in.op != spv::Op::OpInBoundsAccessChain && in.op != spv::Op::OpIAdd &&
+                in.op != spv::Op::OpBitwiseXor)) return 0;
             std::vector<uint32_t> w(code + in.at, code + in.at + in.n);
             const uint16_t to = in.op == spv::Op::OpLoad ? 4 : in.n;   // a load's memory operands are literals
             for (uint16_t k = 3; k < to; ++k)
@@ -1503,40 +1582,86 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
             e.v.insert(e.v.end(), w.begin(), w.end());
             return w[2];
         };
+        // A sum's terms through its FAdd tree, as the float operands the adds take (a stripped load is the uint):
+        // fma(a, b, c) (Kyty) gives a * b and walks on to c; FMul terms are products too; at most 4 in all.
+        bool fmaSums = fmaRows;
+        auto sumOf =[&](uint32_t root, std::vector<std::pair<uint32_t, uint32_t>>& products, std::vector<uint32_t>& consts,
+                         std::unordered_set<uint32_t>& ids) -> bool
+        {
+            std::vector<uint32_t> terms, stack{ root };
+            while (!stack.empty() && terms.size() + products.size() <= 6)
+            {
+                const uint32_t v = stack.back(); stack.pop_back();
+                if (const uint32_t* a = m.Op(m.Strip(v), spv::Op::OpFAdd)) { stack.push_back(a[3]); stack.push_back(a[4]); }
+                else if (const uint32_t* g = fmaSums ? m.Glsl(m.Strip(v), GLSLstd450Fma) : nullptr)
+                { products.push_back({ g[5], g[6] }); stack.push_back(g[7]); ids.insert(m.Strip(v)); }
+                else { terms.push_back(v); ids.insert(m.Strip(v)); }
+            }
+            if (terms.size() + products.size() > 4) return false;
+            for (uint32_t t : terms)
+            {
+                if (coef(t)) { if (!m.IsFloat(t)) return false; consts.push_back(t); continue; }
+                const uint32_t* f = m.Op(m.Strip(t), spv::Op::OpFMul);
+                if (!f) return false;
+                products.push_back({ f[3], f[4] });
+            }
+            return consts.size() <= 1;
+        };
+        // One row of the inverse: x, depth (and y) each times a matrix element, plus a constant.
+        struct RowFit { uint32_t X = 0, z = 0, zCoef = 0, cTerm = 0, xCoef = 0, root = 0; };
+        auto fitRow = [&](uint32_t root, RowFit& r, std::unordered_set<uint32_t>& ids) -> bool
+        {
+            std::vector<std::pair<uint32_t, uint32_t>> products;
+            std::vector<uint32_t> consts;
+            if (!sumOf(root, products, consts, ids) || consts.empty()) return false;
+            r.cTerm = consts[0];
+            r.root = m.Strip(root);
+            int depthTerms = 0;
+            for (const auto& p : products)
+            {
+                const bool b3 = coef(p.first), b4 = coef(p.second);
+                if (b3 == b4) return false;
+                const uint32_t v = m.Strip(b3 ? p.second : p.first);
+                const int ax = axisOf(v);
+                if (ax == 0) { if (r.X) return false; r.X = v; r.xCoef = b3 ? p.first : p.second; }
+                else if (ax == 1) {}
+                else if ((m.T(v) & 3) == 3 || (fmaRows && sampled(v, 0))) { ++depthTerms; r.z = b3 ? p.second : p.first; r.zCoef = b3 ? p.first : p.second; }
+                else return false;
+            }
+            return r.X && depthTerms == 1;
+        };
         for (size_t k = firstFunc; k < m.ins.size(); ++k)
         {
             if (m.ins[k].op != spv::Op::OpFDiv) continue;
             const uint32_t* d = code + m.ins[k].at;
             if (d[1] != m.tFloat || !m.IsOne(d[3])) continue;
-            // R's terms through its FAdd tree, as the float operands the adds take (a stripped load is the uint).
-            std::vector<uint32_t> terms, stack{ d[4] };
             std::unordered_set<uint32_t> termIds;
-            while (!stack.empty() && terms.size() <= 6)
+            RowFit row;
+            // Or R is a second matrix's w row over the inverse's four rows (a decal box): sum c_i * row_i, all of
+            // one x and depth. The finished rows move, not x: taps share x * coef products at different depths.
+            std::vector<std::pair<uint32_t, RowFit>> parts;
+            if (!fitRow(d[4], row, termIds))
             {
-                const uint32_t v = stack.back(); stack.pop_back();
-                if (const uint32_t* a = m.Op(m.Strip(v), spv::Op::OpFAdd)) { stack.push_back(a[3]); stack.push_back(a[4]); }
-                else { terms.push_back(v); termIds.insert(m.Strip(v)); }
+                std::vector<std::pair<uint32_t, uint32_t>> products;
+                std::vector<uint32_t> consts;
+                std::unordered_set<uint32_t> inner;
+                termIds.clear(); row = RowFit();
+                bool ok = sumOf(d[4], products, consts, termIds) && products.size() == 4;
+                for (const auto& p : products)
+                {
+                    if (!ok) break;
+                    const bool b3 = coef(p.first), b4 = coef(p.second);
+                    RowFit r;
+                    ok = b3 != b4 && fitRow(b3 ? p.second : p.first, r, inner) && (!row.X || (r.X == row.X && m.Strip(r.z) == m.Strip(row.z)));
+                    row.X = r.X; row.z = r.z;
+                    parts.push_back({ b3 ? p.first : p.second, r });
+                }
+                if (!ok) continue;
+                row.cTerm = consts.empty() ? 0 : consts[0];
             }
-            uint32_t X = 0, z = 0, zCoef = 0, cTerm = 0;
-            int depthTerms = 0;
-            bool ok = terms.size() <= 4;
-            for (uint32_t t : terms)
-            {
-                if (!ok) break;
-                if (m.FromBuffer(t)) { ok = !cTerm && m.IsFloat(t); cTerm = t; continue; }
-                const uint32_t* f = m.Op(m.Strip(t), spv::Op::OpFMul);
-                if (!f) { ok = false; break; }
-                const bool b3 = m.FromBuffer(f[3]), b4 = m.FromBuffer(f[4]);
-                if (b3 == b4) { ok = false; break; }
-                const uint32_t v = m.Strip(b3 ? f[4] : f[3]);
-                const int ax = axisOf(v);
-                if (ax == 0) { ok = !X; X = v; }
-                else if (ax == 1) {}
-                else if ((m.T(v) & 3) == 3) { ++depthTerms; z = b3 ? f[4] : f[3]; zCoef = b3 ? f[3] : f[4]; }
-                else ok = false;
-            }
-            if (!ok || !X || depthTerms != 1 || !cTerm) continue;
-            if (storeCamera && counters && !camStores)
+            uint32_t X = row.X, z = row.z;
+            const uint32_t zCoef = row.zCoef, cTerm = row.cTerm;
+            if (storeCamera && counters && !camStores && parts.empty())
             {
                 // The camera's w row: [6] its depth coefficient, [7] its constant (the camera-window slots' meaning).
                 Emit& st = before[k];
@@ -1544,14 +1669,14 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
                 st.Op(spv::Op::OpStore, { camSlot(st, 7), cTerm });
                 camStores = true;
             }
-            if (!shadowRead) continue;
+            if (!shadowRead && !fmaRows) continue;
             // A matrix element in any shape: buffer loads (also vec4 loads split per component, cascade matrices
-            // indexed by the cascade picked) and constants, nothing per pixel.
+            // indexed by the cascade picked), per-draw inputs and constants, nothing per pixel.
             std::unordered_map<uint32_t, bool> uniMemo;
             std::function<bool(uint32_t, int)> uniform = [&](uint32_t id, int depth) -> bool
             {
                 id = m.Strip(id);
-                if (m.fconst.count(id) || m.iconst.count(id) || m.FromBuffer(id)) return true;
+                if (m.fconst.count(id) || m.iconst.count(id) || coef(id)) return true;
                 auto mm = uniMemo.find(id);
                 if (mm != uniMemo.end()) return mm->second;
                 spv::Op op; const uint32_t* i = m.At(id, &op);
@@ -1571,13 +1696,25 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
             // The rows reading x, R's own term aside.
             struct Row { size_t c; uint16_t slot; };
             std::vector<Row> rows;
-            for (size_t c = firstFunc; c < m.ins.size(); ++c)
+            for (const auto& p : parts) rows.push_back({ m.def[p.second.root], 0 });
+            if (!parts.empty())
             {
-                if (m.ins[c].op != spv::Op::OpFMul || rewrite.count(c)) continue;
+                std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.c < b.c; });
+                bool ok = true;
+                for (size_t r = 0; r < rows.size(); ++r)
+                    ok = ok && m.ins[rows[r].c].block == m.ins[rows[0].c].block && !replace.count(rows[r].c) && !rewrite.count(rows[r].c) &&
+                         (!r || rows[r].c != rows[r - 1].c);
+                if (!ok) continue;
+            }
+            for (size_t c = firstFunc; c < m.ins.size() && parts.empty(); ++c)
+            {
+                if (rewrite.count(c)) continue;
                 const uint32_t* f = code + m.ins[c].at;
-                if (f[1] != m.tFloat || termIds.count(f[2])) continue;
-                if (m.Strip(f[3]) == X && uniform(f[4], 0)) rows.push_back({ c, 3 });
-                else if (m.Strip(f[4]) == X && uniform(f[3], 0)) rows.push_back({ c, 4 });
+                // fma(x, row, c) as well as x * row (the decal's rows).
+                const uint16_t a = m.ins[c].op == spv::Op::OpFMul ? 3 : (m.ins[c].op == spv::Op::OpExtInst && f[3] == m.glsl && f[4] == GLSLstd450Fma) ? 5 : 0;
+                if (!a || f[1] != m.tFloat || termIds.count(f[2])) continue;
+                if (m.Strip(f[a]) == X && uniform(f[a + 1], 0)) rows.push_back({ c, a });
+                else if (m.Strip(f[a + 1]) == X && uniform(f[a], 0)) rows.push_back({ c, (uint16_t)(a + 1) });
             }
             if (rows.empty()) continue;
             const size_t first = rows.front().c;
@@ -1585,10 +1722,28 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
             if (m.def[X] >= first) continue;
             if (m.def[z] >= first) { z = m.Strip(z); if (m.def[z] >= first) continue; }
             Emit e;
-            const uint32_t cz = clone(zCoef, first, e, 0), cd = clone(cTerm, first, e, 0);
+            uint32_t cz = 0, cd = 0;
+            if (parts.empty()) { cz = clone(zCoef, first, e, 0); cd = clone(cTerm, first, e, 0); }
+            for (const auto& p : parts)
+            {
+                const uint32_t c = clone(p.first, first, e, 0), a = clone(p.second.zCoef, first, e, 0), b = clone(p.second.cTerm, first, e, 0);
+                if (!c || !a || !b) { cz = 0; break; }
+                const uint32_t ta = next++, tb = next++;
+                e.Op(spv::Op::OpFMul, { m.tFloat, ta, c, a });
+                e.Op(spv::Op::OpFMul, { m.tFloat, tb, c, b });
+                if (cz) { const uint32_t sa = next++, sb = next++; e.Op(spv::Op::OpFAdd, { m.tFloat, sa, cz, ta }); e.Op(spv::Op::OpFAdd, { m.tFloat, sb, cd, tb }); cz = sa; cd = sb; }
+                else { cz = ta; cd = tb; }
+            }
+            if (cz && !parts.empty() && cTerm)
+            {
+                const uint32_t c0 = clone(cTerm, first, e, 0), s = next++;
+                if (c0) { e.Op(spv::Op::OpFAdd, { m.tFloat, s, cd, c0 }); cd = s; } else cz = 0;
+            }
             if (!cz || !cd) continue;
             uint32_t sep, conv, wMin;
             stereo(e, sep, conv, wMin);
+            // Kyty's depth strips to the uint it was bitcast from.
+            if (!m.IsFloat(z)) { const uint32_t zf = next++; e.Op(spv::Op::OpBitcast, { m.tFloat, zf, z }); z = zf; }
             const uint32_t zc = next++, R2 = next++, Pw = next++, wp = next++, mx = next++, cp = next++, df = next++, corr = next++, X2 = next++;
             e.Op(spv::Op::OpFMul, { m.tFloat, zc, cz, z });
             e.Op(spv::Op::OpFAdd, { m.tFloat, R2, zc, cd });
@@ -1612,17 +1767,291 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
             e.Op(spv::Op::OpFMul, { m.tFloat, cp, conv, Pw });
             e.Op(spv::Op::OpFSub, { m.tFloat, df, mx, cp });
             e.Op(spv::Op::OpFMul, { m.tFloat, corr, sep, df });
-            e.Op(spv::Op::OpFSub, { m.tFloat, X2, X, corr });
+            if (parts.empty()) e.Op(spv::Op::OpFSub, { m.tFloat, X2, X, corr });
             Emit& at = before[first];
             at.v.insert(at.v.end(), e.v.begin(), e.v.end());
             ++counts.ndc;
-            const bool everywhere = blk == entryBlock;
+            for (const auto& p : parts)
+            {
+                // row - xCoef * corr under the row's own id.
+                const size_t c = m.def[p.second.root];
+                const uint32_t t = next++, h = next++;
+                Emit& q = replace[c];
+                q.v.assign(code + m.ins[c].at, code + m.ins[c].at + m.ins[c].n);
+                q.v[2] = t;
+                q.Op(spv::Op::OpFMul, { m.tFloat, h, p.second.xCoef, corr });
+                q.Op(spv::Op::OpFSub, { m.tFloat, p.second.root, t, h });
+                ++counts.rows;
+            }
+            if (!parts.empty()) continue;
+            // X2 sits in x's own block (the decal's) or the entry block: it dominates every use of x.
+            const bool everywhere = blk == entryBlock || m.ins[m.def[X]].block == blk;
             for (const Row& r : rows)
             {
                 if (m.ins[r.c].block != blk && !everywhere) continue;
                 rewrite[r.c].push_back({ r.slot, X2 });
                 ++counts.rows;
             }
+        }
+        // A colour read at a point the FS projects itself (refracting glass): uv = 0.5 +- 0.5 * X * (1/W), X and W rows of
+        // one matrix over one point. The right eye's X takes the vertex stage's shift, X + fsSep*(max(W, wMin) - conv).
+
+        // +-0.5, also as a register a loop or branch carries: phis of 0.5 and the 0 of the path that does not read it.
+        auto isHalf = [&](uint32_t id) -> bool
+        {
+            std::vector<uint32_t> todo{ m.fconst.count(id) ? id : m.Strip(id) };
+            std::unordered_set<uint32_t> seen;
+            bool half = false;
+            while (!todo.empty())
+            {
+                const uint32_t v = todo.back(); todo.pop_back();
+                if (!seen.insert(v).second) continue;
+                if (seen.size() > 64) return false;
+                if (const uint32_t* p = m.Op(v, spv::Op::OpPhi)) { for (uint32_t k = 3; k + 1 < (p[0] >> 16); k += 2) todo.push_back(m.Strip(p[k])); continue; }
+                auto f = m.fconst.find(v), i = m.iconst.find(v);
+                if (f == m.fconst.end() && i == m.iconst.end()) return false;
+                const uint32_t bits = f != m.fconst.end() ? f->second : i->second;
+                if ((bits & 0x7FFFFFFFu) == 0x3F000000u) half = true;
+                else if (bits) return false;
+            }
+            return half;
+        };
+        // Or a search starts at that uv (water: from the refracted point, steps towards the pixel). `flow`: every value
+        // computed from it, up to a read of an image the shader also reads at the pixel's own x.
+        std::unordered_set<uint32_t> flow;
+        std::set<std::pair<uint32_t, uint32_t>> pixelImages;
+        std::unordered_map<uint32_t, std::vector<size_t>> readers;
+        auto isRead = [](spv::Op op) { return op == spv::Op::OpImageSampleImplicitLod || op == spv::Op::OpImageSampleExplicitLod || op == spv::Op::OpImageFetch; };
+        auto imageOf = [&](uint32_t id) -> std::pair<uint32_t, uint32_t>   // variable, array index
+        {
+            const uint32_t* s = m.Op(id, spv::Op::OpSampledImage);
+            const uint32_t* l = m.Op(s ? s[3] : id, spv::Op::OpLoad);
+            const uint32_t* p = l ? m.Op(l[3], spv::Op::OpAccessChain) : nullptr;
+            return { p ? p[3] : l ? l[3] : 0, p && (p[0] >> 16) == 5 ? p[4] : 0 };
+        };
+        auto readX = [&](size_t u) -> uint32_t   // an image read's x coordinate
+        {
+            const uint32_t* cc = isRead(m.ins[u].op) ? m.Op(m.Strip(code[m.ins[u].at + 4]), spv::Op::OpCompositeConstruct) : nullptr;
+            return cc && (cc[0] >> 16) == 5 ? cc[3] : 0;
+        };
+        auto follow = [&](const std::unordered_set<uint32_t>& uvs) -> bool
+        {
+            if (readers.empty())
+                for (size_t u = firstFunc; u < m.ins.size(); ++u)
+                {
+                    const uint32_t* i = code + m.ins[u].at;
+                    switch (m.ins[u].op)
+                    {
+                    case spv::Op::OpBitcast: case spv::Op::OpCopyObject: case spv::Op::OpPhi: case spv::Op::OpSelect: case spv::Op::OpFMul: case spv::Op::OpFAdd:
+                    case spv::Op::OpFSub: case spv::Op::OpConvertFToS: case spv::Op::OpConvertFToU: case spv::Op::OpExtInst:
+                        ForIds(i, m.ins[u].n, m.ins[u].op, [&](uint32_t a) { readers[a].push_back(u); });
+                        break;
+                    default:
+                        if (const uint32_t x = readX(u))
+                        {
+                            readers[x].push_back(u);
+                            const uint32_t* f = m.Op(m.Strip(x), spv::Op::OpFMul);   // FragCoord.x * scale
+                            if (f && m.T(f[2]) == 1 && (m.Op(m.Strip(f[3]), spv::Op::OpLoad) || m.Op(m.Strip(f[4]), spv::Op::OpLoad))) pixelImages.insert(imageOf(i[3]));
+                        }
+                    }
+                }
+            std::unordered_set<uint32_t> mine;
+            std::vector<size_t> reads;
+            std::vector<uint32_t> todo(uvs.begin(), uvs.end());
+            while (!todo.empty())
+            {
+                const uint32_t v = todo.back(); todo.pop_back();
+                if (!mine.insert(v).second) continue;
+                auto r = readers.find(v);
+                if (r == readers.end()) continue;
+                for (size_t u : r->second)
+                {
+                    const uint32_t* i = code + m.ins[u].at;
+                    if (isRead(m.ins[u].op)) { if (pixelImages.count(imageOf(i[3]))) reads.push_back(u); continue; }
+                    // Select(exec, new, old): a register's old value (the other axis, often) is not this one.
+                    const bool old = m.ins[u].op == spv::Op::OpSelect && v == i[5] && v != i[4] && !m.iconst.count(i[4]) && !m.fconst.count(i[4]) && m.Strip(i[2]) != m.Strip(v);
+                    if (!old) todo.push_back(i[2]);
+                }
+            }
+            // The x axis: the read's y comes from elsewhere.
+            bool hit = false;
+            for (size_t u : reads) hit = hit || !mine.count(m.Op(m.Strip(code[m.ins[u].at + 4]), spv::Op::OpCompositeConstruct)[4]);
+            if (hit) flow.insert(mine.begin(), mine.end());
+            return hit;
+        };
+        auto halfUv = [&](uint32_t q) -> bool
+        {
+            std::unordered_set<uint32_t> uvs;
+            for (size_t u = firstFunc; u < m.ins.size(); ++u)
+            {
+                if (m.ins[u].op != spv::Op::OpExtInst) continue;
+                const uint32_t* f = code + m.ins[u].at;
+                if (f[3] != m.glsl || f[4] != GLSLstd450Fma || (m.Strip(f[6]) != q && m.Strip(f[5]) != q)) continue;
+                auto c = m.fconst.find(f[7]);
+                if (isHalf(m.Strip(f[6]) == q ? f[5] : f[6]) && c != m.fconst.end() && c->second == 0x3F000000u) uvs.insert(f[2]);
+            }
+            if (uvs.empty()) return false;
+            bool direct = false;
+            for (size_t u = firstFunc; u < m.ins.size() && !direct; ++u)
+            {
+                const spv::Op op = m.ins[u].op;
+                if (op != spv::Op::OpImageSampleImplicitLod && op != spv::Op::OpImageSampleExplicitLod && op != spv::Op::OpImageGather) continue;
+                const uint32_t* cc = m.Op(m.Strip(code[m.ins[u].at + 4]), spv::Op::OpCompositeConstruct);
+                direct = cc && (cc[0] >> 16) > 3 && uvs.count(m.Strip(cc[3]));
+            }
+            return follow(uvs) || direct;
+        };
+        auto pointOf = [&](uint32_t root, std::set<uint32_t>& pts) -> bool
+        {
+            std::vector<std::pair<uint32_t, uint32_t>> products;
+            std::vector<uint32_t> consts;
+            std::unordered_set<uint32_t> ids;
+            if (!sumOf(root, products, consts, ids) || products.size() < 2) return false;
+            for (const auto& p : products)
+            {
+                const bool b3 = coef(p.first), b4 = coef(p.second);
+                if (b3 == b4) return false;
+                pts.insert(m.Strip(b3 ? p.second : p.first));
+            }
+            return true;
+        };
+        fmaSums = fmaRows || rules.reflections;
+        for (size_t k = firstFunc; k < m.ins.size(); ++k)
+        {
+            if (m.ins[k].op != spv::Op::OpFMul || rewrite.count(k)) continue;
+            const uint32_t* q = code + m.ins[k].at;
+            if (q[1] != m.tFloat) continue;
+            for (int o = 0; o < 2; ++o)
+            {
+                const uint32_t* dv = m.Op(m.Strip(q[3 + o]), spv::Op::OpFDiv);
+                std::set<uint32_t> px, pw;
+                if (!dv || !m.IsOne(dv[3]) || !pointOf(q[4 - o], px) || !pointOf(dv[4], pw) || px != pw || !halfUv(q[2])) continue;
+                Emit& e = before[k];
+                uint32_t sep, conv, wMin;
+                stereo(e, sep, conv, wMin);
+                const uint32_t wc = next++, df = next++, corr = next++, X2 = next++;
+                e.Op(spv::Op::OpExtInst, { m.tFloat, wc, m.glsl, GLSLstd450FMax, dv[4], wMin });
+                e.Op(spv::Op::OpFSub, { m.tFloat, df, wc, conv });
+                e.Op(spv::Op::OpFMul, { m.tFloat, corr, sep, df });
+                e.Op(spv::Op::OpFAdd, { m.tFloat, X2, q[4 - o], corr });
+                rewrite[k].push_back({ (uint16_t)(4 - o), X2 });
+                ++fwdProj; ++counts.reproj;
+                break;
+            }
+        }
+        // Where that search ends, the water rebuilds the point it sees: the left camera's ray at 2 * uv - 1, times the scene
+        // alpha's distance. That x loses this eye's shift, at w = the distance scaled by the surface's own w / distance.
+        uint32_t surface = 0;
+        for (size_t k = firstFunc; !flow.empty() && !surface && k < m.ins.size(); ++k)
+        {
+            if (m.ins[k].op != spv::Op::OpFOrdGreaterThan) continue;
+            const uint32_t* a = m.Op(m.Strip(code[m.ins[k].at + 4]), spv::Op::OpFAdd);   // distance > alpha + 1e-4
+            for (int o = 0; a && o < 2; ++o) { auto c = m.fconst.find(a[3 + o]); if (c != m.fconst.end() && c->second == 0x38D1B717u) surface = code[m.ins[k].at + 3]; }
+        }
+        const std::unordered_set<uint32_t> top = surface ? topBlocks() : std::unordered_set<uint32_t>();
+        for (size_t k = firstFunc; surface && fragCoordVar && k < m.ins.size(); ++k)
+        {
+            const uint32_t* f = code + m.ins[k].at;
+            auto bits = [&](uint32_t id) { auto c = m.fconst.find(id); return c != m.fconst.end() ? c->second : 0u; };
+            if (m.ins[k].op != spv::Op::OpExtInst || f[3] != m.glsl || f[4] != GLSLstd450Fma || bits(f[5]) != 0x40000000u || bits(f[7]) != 0xBF800000u || !flow.count(f[6])) continue;
+            size_t seen = 0;
+            for (size_t u = firstFunc; !seen && u < m.ins.size(); ++u)
+                if (const uint32_t x = readX(u)) if (m.Strip(x) == m.Strip(f[6]) && pixelImages.count(imageOf(code[m.ins[u].at + 3]))) seen = u;
+            std::vector<std::pair<size_t, uint16_t>> rows;
+            for (size_t u = (std::max)(k, seen) + 1; seen && u < m.ins.size(); ++u)
+            {
+                const uint32_t* r = code + m.ins[u].at;
+                if (m.ins[u].op != spv::Op::OpExtInst || r[3] != m.glsl || r[4] != GLSLstd450Fma || rewrite.count(u)) continue;
+                const uint16_t a = m.Strip(r[5]) == f[2] ? 5 : m.Strip(r[6]) == f[2] ? 6 : 0;
+                if (a && coef(r[11 - a]) && (rows.empty() || m.ins[u].block == m.ins[rows[0].first].block)) rows.push_back({ u, a });
+            }
+            if (rows.size() < 3) continue;
+            const uint32_t blk = m.ins[rows[0].first].block;
+            auto reaches = [&](size_t at) { return at < rows[0].first && (m.ins[at].block == blk || top.count(m.ins[at].block)); };
+            auto sd = m.def.find(surface);
+            if (!reaches(seen) || sd == m.def.end() || !reaches(sd->second)) continue;
+            Emit& e = before[rows[0].first];
+            uint32_t sep, conv, wMin;
+            stereo(e, sep, conv, wMin);
+            const uint32_t vec = code[m.ins[m.def[code[m.ins[m.def[fragCoordVar]].at + 1]]].at + 3];   // FragCoord's vec4
+            const uint32_t fc = next++, fw = next++, dist = next++, st = next++, lo = next++, n = next++, q = next++, iw = next++;
+            const uint32_t wp = next++, mx = next++, cw = next++, df = next++, corr = next++, X2 = next++;
+            e.Op(spv::Op::OpLoad, { vec, fc, fragCoordVar });
+            e.Op(spv::Op::OpCompositeExtract, { m.tFloat, fw, fc, 3 });
+            e.Op(spv::Op::OpCompositeExtract, { m.tFloat, dist, code[m.ins[seen].at + 2], 3 });
+            e.Op(spv::Op::OpExtInst, { m.tFloat, st, m.glsl, GLSLstd450Step, cTiny, dist });   // alpha 0: the sky, w without end
+            e.Op(spv::Op::OpExtInst, { m.tFloat, lo, m.glsl, GLSLstd450FMax, dist, cTiny });
+            e.Op(spv::Op::OpFMul, { m.tFloat, n, surface, fw });
+            e.Op(spv::Op::OpFDiv, { m.tFloat, q, n, lo });
+            e.Op(spv::Op::OpFMul, { m.tFloat, iw, q, st });
+            e.Op(spv::Op::OpFMul, { m.tFloat, wp, wMin, iw });
+            e.Op(spv::Op::OpExtInst, { m.tFloat, mx, m.glsl, GLSLstd450FMax, cOne, wp });
+            e.Op(spv::Op::OpFMul, { m.tFloat, cw, conv, iw });
+            e.Op(spv::Op::OpFSub, { m.tFloat, df, mx, cw });
+            e.Op(spv::Op::OpFMul, { m.tFloat, corr, sep, df });
+            e.Op(spv::Op::OpFSub, { m.tFloat, X2, code[m.ins[rows[0].first].at + rows[0].second], corr });
+            for (const auto& r : rows) rewrite[r.first].push_back({ r.second, X2 });
+            ++counts.rays;
+        }
+    }
+
+    // prevClip: a motion-vector pass (one RG colour output) takes the pixel's own ndc from last frame's clip position, a
+    // varying V as V.xy / V.w. The pixel is this eye's, so V.x gets this eye's shift at V's own w.
+    unsigned prevClips = 0;
+    if (rules.prevClip && fragment && fragCoordVar)
+    {
+        unsigned outputs = 0, rg = 0;
+        for (const auto& v : m.varClass)
+        {
+            if (v.second != (uint32_t)spv::StorageClass::Output) continue;
+            ++outputs;
+            spv::Op vop; const uint32_t* var = m.At(v.first, &vop);
+            const uint32_t* pt = var ? m.Op(var[1], spv::Op::OpTypePointer) : nullptr;
+            const uint32_t* vt = pt ? m.Op(pt[3], spv::Op::OpTypeVector) : nullptr;
+            if (vt && vt[2] == m.tFloat && vt[3] == 2) ++rg;
+        }
+        // Component 3 of the input `var`: a load through a constant index, or an extract of the whole load.
+        auto isW = [&](uint32_t id, uint32_t var) -> bool
+        {
+            if (const uint32_t* l = m.Op(id, spv::Op::OpLoad))
+            {
+                const uint32_t* p = m.Op(l[3], spv::Op::OpAccessChain);
+                auto c = p && (p[0] >> 16) == 5 && p[3] == var ? m.iconst.find(p[4]) : m.iconst.end();
+                return c != m.iconst.end() && c->second == 3;
+            }
+            const uint32_t* x = m.Op(id, spv::Op::OpCompositeExtract);
+            const uint32_t* l = x && (x[0] >> 16) == 5 && x[4] == 3 ? m.Op(x[3], spv::Op::OpLoad) : nullptr;
+            return l && l[3] == var;
+        };
+        std::vector<size_t> divides;
+        for (size_t k = firstFunc; outputs == 1 && rg == 1 && k < m.ins.size(); ++k)
+        {
+            if (m.ins[k].op != spv::Op::OpFDiv) continue;
+            const uint32_t* f = code + m.ins[k].at;
+            const uint32_t* xy = m.Op(f[3], spv::Op::OpVectorShuffle);
+            const uint32_t* ww = m.Op(f[4], spv::Op::OpCompositeConstruct);
+            if (!xy || !ww || (xy[0] >> 16) != 7 || xy[5] != 0 || xy[6] != 1 || (ww[0] >> 16) != 5 || ww[3] != ww[4]) continue;
+            const uint32_t* V = m.Op(xy[3], spv::Op::OpLoad);
+            auto vc = V ? m.varClass.find(V[3]) : m.varClass.end();
+            if (vc != m.varClass.end() && vc->second == (uint32_t)spv::StorageClass::Input && isW(ww[3], V[3])) divides.push_back(k);
+        }
+        if (divides.size() == 1)   // two: the current position is a varying too, and both are the same camera's
+        {
+            const size_t k = divides[0];
+            const uint32_t* f = code + m.ins[k].at;
+            const uint32_t w = m.Op(f[4], spv::Op::OpCompositeConstruct)[3];
+            Emit& e = before[k];
+            uint32_t sep, conv, wMin;
+            stereo(e, sep, conv, wMin);
+            const uint32_t wc = next++, df = next++, h = next++, x = next++, x2 = next++, xy2 = next++;
+            e.Op(spv::Op::OpExtInst, { m.tFloat, wc, m.glsl, GLSLstd450FMax, w, wMin });
+            e.Op(spv::Op::OpFSub, { m.tFloat, df, wc, conv });
+            e.Op(spv::Op::OpFMul, { m.tFloat, h, sep, df });
+            e.Op(spv::Op::OpCompositeExtract, { m.tFloat, x, f[3], 0 });
+            e.Op(spv::Op::OpFAdd, { m.tFloat, x2, x, h });
+            e.Op(spv::Op::OpCompositeInsert, { f[1], xy2, x2, f[3], 0 });
+            rewrite[k].push_back({ 3, xy2 });
+            ++prevClips; ++counts.reproj;
         }
     }
 
@@ -1817,8 +2246,7 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
             for (int g = 0; g < 4; ++g)
             {
                 spv::Op uop; const uint32_t* ui = m.At(u, &uop);
-                if (!ui || uop != spv::Op::OpExtInst || ui[3] != m.glsl ||
-                    (ui[4] != GLSLstd450FClamp && ui[4] != GLSLstd450NClamp && ui[4] != GLSLstd450FMin && ui[4] != GLSLstd450FMax)) break;
+                if (!ui || uop != spv::Op::OpExtInst || ui[3] != m.glsl || !IsClamp(ui[4])) break;
                 u = m.Strip(ui[5]);
             }
             const uint32_t* uf = m.Glsl(u, GLSLstd450Fma);
@@ -2396,6 +2824,153 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
         ForIds(i, (uint16_t)(i[0] >> 16), op, [&](uint32_t a) { ok = ok && uniOnly(a, depth + 1); });
         return ok;
     };
+    // reflections: a surface that refracts the scene or marches a reflection lights itself along normalize(P), P in view
+    // space. The right eye's P.x is less by the eye's offset, sep*conv/P00, with 1/P00 = d(P.x/|P.z|)/d(ndc.x).
+    unsigned viewDirs = 0;
+    uint32_t cZeroR = 0, cTolR = 0;
+    if (rules.reflections && fragment && fragCoordVar && (fwPtrType || fwVecType))
+    {
+        uint32_t tBoolR = 0, uScale = 0;
+        for (const Ins& in : m.ins) if (in.op == spv::Op::OpTypeBool) { tBoolR = code[in.at + 1]; break; }
+        // A buffer load through constant indices: its variable and last index (the dword of a flat float block).
+        auto dwordOf = [&](uint32_t id, uint32_t& var, uint32_t& dword) -> const uint32_t*
+        {
+            const uint32_t* l = m.Op(id, spv::Op::OpLoad);
+            const uint32_t* p = l && m.FromBuffer(id) ? m.Op(l[3], spv::Op::OpAccessChain) : nullptr;
+            if (!p) return nullptr;
+            for (uint32_t k = 4; k < (p[0] >> 16); ++k) { auto c = m.iconst.find(p[k]); if (c == m.iconst.end()) return nullptr; dword = c->second; }
+            var = p[3];
+            return p;
+        };
+        std::unordered_map<uint32_t, uint32_t> pixelU;   // FragCoord.x * scale -> scale
+        for (size_t k = firstFunc; k < m.ins.size(); ++k)
+        {
+            if (m.ins[k].op != spv::Op::OpFMul) continue;
+            const uint32_t* f = code + m.ins[k].at;
+            uint32_t var, dword;
+            for (int o = 0; o < 2; ++o)
+                if (m.Op(f[3 + o], spv::Op::OpLoad) && m.T(f[3 + o]) == 1 && dwordOf(f[4 - o], var, dword)) pixelU[f[2]] = f[4 - o];
+        }
+        for (size_t k = firstFunc; !uScale && k < m.ins.size(); ++k)
+        {
+            const spv::Op op = m.ins[k].op;
+            if (op != spv::Op::OpImageSampleImplicitLod && op != spv::Op::OpImageSampleExplicitLod && op != spv::Op::OpImageGather) continue;
+            const uint32_t* cc = m.Op(code[m.ins[k].at + 4], spv::Op::OpCompositeConstruct);
+            const uint32_t* a = cc && (cc[0] >> 16) == 5 ? m.Op(cc[3], spv::Op::OpFAdd) : nullptr;
+            for (int o = 0; a && o < 2; ++o)
+            {
+                auto u = pixelU.find(a[3 + o]);
+                if (u != pixelU.end() && !uniOnly(a[4 - o], 0)) uScale = u->second;
+            }
+        }
+        // A wet opaque surface marches its reflection (fwdProj) without refracting: the one scale its FragCoord.x takes.
+        uint32_t oneVar = 0, oneDword = 0;
+        for (const auto& u : pixelU)
+        {
+            uint32_t var = 0, dword = 0;
+            if (!fwdProj || uScale || !dwordOf(u.second, var, dword)) break;
+            if (oneVar && (oneVar != var || oneDword != dword)) { oneVar = ~0u; break; }
+            oneVar = var; oneDword = dword;
+        }
+        if (!uScale && oneVar && oneVar != ~0u) uScale = pixelU.begin()->second;
+        // One row of an affine matrix from a flat float block times a varying position: 3 consecutive dwords and the rest
+        // uniform.
+        struct ViewRow { uint32_t id, var, dword; std::array<uint32_t, 3> pos; };
+        auto rowOf = [&](uint32_t id, ViewRow& r) -> bool
+        {
+            std::map<uint32_t, uint32_t> cols;   // dword -> varying
+            std::vector<uint32_t> todo{ id };
+            bool constant = false;
+            r.id = id; r.var = 0;
+            for (int guard = 0; !todo.empty(); ++guard)
+            {
+                if (guard > 16) return false;
+                const uint32_t v = todo.back(); todo.pop_back();
+                if (uniOnly(v, 0)) { constant = true; continue; }
+                if (const uint32_t* a = m.Op(v, spv::Op::OpFAdd)) { todo.push_back(a[3]); todo.push_back(a[4]); continue; }
+                const uint32_t* g = m.Glsl(v, GLSLstd450Fma);
+                const uint32_t* f = g ? g + 2 : m.Op(v, spv::Op::OpFMul);
+                if (!f) return false;
+                if (g) todo.push_back(g[7]);
+                uint32_t var = 0, dword = 0;
+                const int o = dwordOf(f[3], var, dword) ? 0 : dwordOf(f[4], var, dword) ? 1 : -1;
+                if (o < 0 || uniOnly(f[4 - o], 0) || (r.var && r.var != var) || !cols.emplace(dword, f[4 - o]).second) return false;
+                r.var = var;
+            }
+            if (!constant || cols.size() != 3 || cols.begin()->first % 4 || cols.rbegin()->first != cols.begin()->first + 2) return false;
+            r.dword = cols.begin()->first;
+            size_t c = 0;
+            for (const auto& p : cols) r.pos[c++] = p.second;
+            return true;
+        };
+        const std::unordered_set<uint32_t> top = topBlocks();
+        for (size_t k = firstFunc; uScale && tBoolR && k < m.ins.size(); ++k)
+        {
+            const uint32_t* s = code + m.ins[k].at;
+            if (m.ins[k].op != spv::Op::OpExtInst || s[3] != m.glsl || s[4] != GLSLstd450InverseSqrt || !top.count(m.ins[k].block)) continue;
+            // dot(P, P): three squares.
+            std::vector<uint32_t> sq, todo{ s[5] };
+            bool ok = true;
+            while (ok && !todo.empty())
+            {
+                const uint32_t v = todo.back(); todo.pop_back();
+                if (const uint32_t* a = m.Op(v, spv::Op::OpFAdd)) { todo.push_back(a[3]); todo.push_back(a[4]); }
+                else if (const uint32_t* g = m.Glsl(v, GLSLstd450Fma)) { ok = g[5] == g[6]; sq.push_back(g[5]); todo.push_back(g[7]); }
+                else if (const uint32_t* f = m.Op(v, spv::Op::OpFMul)) { ok = f[3] == f[4]; sq.push_back(f[3]); }
+                else ok = false;
+                ok = ok && sq.size() <= 3;
+            }
+            std::array<ViewRow, 3> r;
+            if (!ok || sq.size() != 3 || !rowOf(sq[0], r[0]) || !rowOf(sq[1], r[1]) || !rowOf(sq[2], r[2])) continue;
+            std::sort(r.begin(), r.end(), [](const ViewRow& a, const ViewRow& b) { return a.dword < b.dword; });
+            if (r[0].var != r[1].var || r[0].var != r[2].var || r[1].dword != r[0].dword + 4 || r[2].dword != r[0].dword + 8 ||
+                r[0].pos != r[1].pos || r[0].pos != r[2].pos) continue;
+            // P.x in its square and in P.x * s.
+            const uint32_t X = r[0].id, Z = r[2].id;
+            std::vector<std::pair<size_t, uint16_t>> uses;
+            for (size_t u = m.def[X] + 1; u < m.ins.size(); ++u)
+            {
+                const uint32_t* f = code + m.ins[u].at;
+                const bool mul = m.ins[u].op == spv::Op::OpFMul, fma = m.ins[u].op == spv::Op::OpExtInst && f[3] == m.glsl && f[4] == GLSLstd450Fma;
+                const uint16_t a = mul ? 3 : 5;
+                if ((!mul && !fma) || rewrite.count(u)) continue;
+                if (f[a] == X && f[a + 1] == X) { uses.push_back({ u, a }); uses.push_back({ u, (uint16_t)(a + 1) }); }
+                else if (f[a] == X && f[a + 1] == s[2]) uses.push_back({ u, a });
+                else if (f[a + 1] == X && f[a] == s[2]) uses.push_back({ u, (uint16_t)(a + 1) });
+            }
+            if (uses.empty() || !top.count(m.ins[m.def[X]].block) || m.def[Z] >= uses.front().first || !top.count(m.ins[uses.front().first].block)) continue;
+            const uint32_t* sl = m.Op(uScale, spv::Op::OpLoad);
+            const uint32_t* sp = m.Op(sl[3], spv::Op::OpAccessChain);
+            if (!cZeroR) { cZeroR = next++; cTolR = next++; }
+            Emit& e = before[uses.front().first];
+            uint32_t sep, conv, wMin;
+            stereo(e, sep, conv, wMin);
+            const uint32_t chain = next++, scale = next++, az = next++, lo = next++, q = next++, dq = next++, du = next++, inv = next++, sc = next++;
+            const uint32_t ex = next++, rw = next++, off = next++, ao = next++, view = next++, eyeX = next++, X2 = next++;
+            e.v.insert(e.v.end(), sp, sp + (sp[0] >> 16));   // the uv scale, loaded again here
+            e.v[e.v.size() - (sp[0] >> 16) + 2] = chain;
+            e.Op(spv::Op::OpLoad, { m.tFloat, scale, chain });
+            uint32_t fw = next++;
+            if (fwPtrType) { const uint32_t p = next++; e.Op(spv::Op::OpAccessChain, { fwPtrType, p, fragCoordVar, fwIndex }); e.Op(spv::Op::OpLoad, { m.tFloat, fw, p }); }
+            else { const uint32_t f = next++; e.Op(spv::Op::OpLoad, { fwVecType, f, fragCoordVar }); e.Op(spv::Op::OpCompositeExtract, { m.tFloat, fw, f, 3 }); }
+            e.Op(spv::Op::OpExtInst, { m.tFloat, az, m.glsl, GLSLstd450FAbs, Z });
+            e.Op(spv::Op::OpExtInst, { m.tFloat, lo, m.glsl, GLSLstd450FMax, az, cTiny });
+            e.Op(spv::Op::OpFDiv, { m.tFloat, q, X, lo });
+            e.Op(spv::Op::OpDPdx, { m.tFloat, dq, q });
+            e.Op(spv::Op::OpFAdd, { m.tFloat, du, scale, scale });   // ndc.x per pixel
+            e.Op(spv::Op::OpFDiv, { m.tFloat, inv, dq, du });
+            e.Op(spv::Op::OpFMul, { m.tFloat, sc, sep, conv });
+            e.Op(spv::Op::OpFMul, { m.tFloat, ex, sc, inv });
+            e.Op(spv::Op::OpFMul, { m.tFloat, rw, az, fw });
+            e.Op(spv::Op::OpFSub, { m.tFloat, off, rw, cOne });
+            e.Op(spv::Op::OpExtInst, { m.tFloat, ao, m.glsl, GLSLstd450FAbs, off });
+            e.Op(spv::Op::OpFOrdLessThan, { tBoolR, view, ao, cTolR });   // P is in view space
+            e.Op(spv::Op::OpSelect, { m.tFloat, eyeX, view, ex, cZeroR });
+            e.Op(spv::Op::OpFSub, { m.tFloat, X2, X, eyeX });
+            for (const auto& u : uses) rewrite[u.first].push_back({ u.second, X2 });
+            ++viewDirs; ++counts.eye;
+        }
+    }
     if (froxelLookups && fragment)
     {
         uint32_t tBoolF = 0;
@@ -2411,8 +2986,7 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
                 spv::Op op; const uint32_t* i = m.At(v, &op);
                 if (!i || op != spv::Op::OpExtInst || i[3] != m.glsl) break;
                 const uint32_t f = i[4], n = i[0] >> 16;
-                if (f != GLSLstd450FMin && f != GLSLstd450FMax && f != GLSLstd450FClamp && f != GLSLstd450NClamp &&
-                    f != GLSLstd450NMin && f != GLSLstd450NMax) break;
+                if (!IsClamp(f)) break;
                 uint32_t live = 0;
                 for (uint32_t a = 5; a < n; ++a)
                     if (!uniOnly(m.Strip(i[a]), 0)) { if (live) return 0; live = m.Strip(i[a]); }
@@ -2554,9 +3128,16 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
                 {
                     uint32_t a = m.Strip(lg[5]);
                     if (const uint32_t* ab = m.Glsl(a, GLSLstd450FAbs)) a = m.Strip(ab[5]);
-                    const uint32_t* c = m.Glsl(a, GLSLstd450FClamp);
-                    if (!c || !uniOnly(m.Strip(c[6]), 0) || !uniOnly(m.Strip(c[7]), 0)) return 0u;
-                    uint32_t dv = m.Strip(c[5]);
+                    uint32_t dv = a;
+                    for (int g = 0; g < 2; ++g)   // one clamp, or a min over a max
+                    {
+                        spv::Op cop; const uint32_t* c = m.At(dv, &cop);
+                        if (!c || cop != spv::Op::OpExtInst || c[3] != m.glsl || !IsClamp(c[4]) || !uniOnly(m.Strip(c[6]), 0) ||
+                            ((c[0] >> 16) > 7 && !uniOnly(m.Strip(c[7]), 0))) break;
+                        dv = m.Strip(c[5]);
+                        if ((c[0] >> 16) > 7) break;
+                    }
+                    if (dv == a) return 0u;
                     if (const uint32_t* mul = m.Op(dv, spv::Op::OpFMul))
                         for (int o = 0; o < 2; ++o)
                             if (uniOnly(m.Strip(mul[3 + o]), 0) && !uniOnly(m.Strip(mul[4 - o]), 0)) { dv = m.Strip(mul[4 - o]); break; }
@@ -2746,6 +3327,47 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
             placed.insert(vt[2]);
             ++counts.rays;
         }
+        // The scalar form, per component: (I * u + left) * d, fused (fma) or not, u the invocation x's uv, I = right - left
+        // = dR/du, d the slice depth from invocation z (Kyty's builders).
+        auto lerpU = [&](uint32_t id, uint32_t& I, uint32_t& left) -> bool
+        {
+            id = m.Strip(id);
+            uint32_t a = 0, b = 0;
+            if (const uint32_t* f = m.Glsl(id, GLSLstd450Fma)) { a = f[5]; b = f[6]; left = f[7]; }
+            else if (const uint32_t* s = m.Op(id, spv::Op::OpFAdd))
+                for (int q = 0; q < 2 && !a; ++q)
+                    if (const uint32_t* mu = m.Op(m.Strip(s[3 + q]), spv::Op::OpFMul)) { a = mu[3]; b = mu[4]; left = s[4 - q]; }
+            if (!a) return false;
+            I = (m.T(m.Strip(b)) & 7) == 1 ? a : (m.T(m.Strip(a)) & 7) == 1 ? b : 0;
+            return I && !(m.T(m.Strip(I)) & 1) && !(m.T(m.Strip(left)) & 1);
+        };
+        for (size_t k = firstFunc; k < m.ins.size(); ++k)
+        {
+            if (m.ins[k].op != spv::Op::OpFMul || replace.count(k) || rewrite.count(k) || before.count(k)) continue;
+            const uint32_t* p = code + m.ins[k].at;
+            if (p[1] != m.tFloat) continue;
+            for (int o = 0; o < 2; ++o)
+            {
+                const uint32_t D = p[4 - o];
+                uint32_t I = 0, left = 0;
+                if ((m.T(m.Strip(D)) & 7) != 4 || !lerpU(p[3 + o], I, left) || !usable(I, k)) continue;
+                Emit& e = replace[k];
+                uint32_t sep, conv, wMin;
+                stereo(e, sep, conv, wMin);
+                const uint32_t raw = next++, ad = next++, md = next++, df = next++, sh = next++, c = next++, corr = next++;
+                e.Op(spv::Op::OpFMul, { m.tFloat, raw, p[3], p[4] });
+                e.Op(spv::Op::OpExtInst, { m.tFloat, ad, m.glsl, GLSLstd450FAbs, D });
+                e.Op(spv::Op::OpExtInst, { m.tFloat, md, m.glsl, GLSLstd450FMax, ad, wMin });
+                e.Op(spv::Op::OpFSub, { m.tFloat, df, md, conv });
+                e.Op(spv::Op::OpFMul, { m.tFloat, sh, sep, cHalf });
+                e.Op(spv::Op::OpFMul, { m.tFloat, c, sh, df });
+                e.Op(spv::Op::OpFMul, { m.tFloat, corr, I, c });
+                e.Op(spv::Op::OpFSub, { m.tFloat, p[2], raw, corr });
+                placed.insert(p[2]);
+                ++counts.rays;
+                break;
+            }
+        }
         // History: a placed cell's projection divided by its w, scaled into volume uv by a uniform vec2, read by a 3D
         // sample; the right run's history holds that point h(w) further along u.
         auto vecSize = [&](uint32_t id) -> uint32_t
@@ -2824,7 +3446,7 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
             }
         }
     }
-    if (!counts.ndc && !counts.rays && !camStores && !froxels) return false;
+    if (!counts.ndc && !counts.rays && !camStores && !froxels && !fwdProj && !prevClips && !viewDirs) return false;
 
     Emit deco, types;
     if (!tInt) { tInt = next++; types.Op(spv::Op::OpTypeInt, { tInt, 32, 1 }); }
@@ -2839,6 +3461,7 @@ bool PatchComputeRemap(const uint32_t* code, size_t words, uint32_t stereoSet, c
     types.Op(spv::Op::OpConstant, { m.tFloat, cHalf, Bits(0.5f) });
     types.Op(spv::Op::OpConstant, { m.tFloat, cTiny, Bits(1e-4f) });
     if (cTinyDx) types.Op(spv::Op::OpConstant, { m.tFloat, cTinyDx, Bits(1e-20f) });   // a ray moves ~1e-3 per pixel
+    if (cZeroR) { types.Op(spv::Op::OpConstant, { m.tFloat, cZeroR, Bits(0.f) }); types.Op(spv::Op::OpConstant, { m.tFloat, cTolR, Bits(0.02f) }); }
     for (const NewConst& c : rayConsts) types.Op(spv::Op::OpConstant, { c.type, c.id, c.value });
     if (newPtrPF) types.Op(spv::Op::OpTypePointer, { tPtrPF, (uint32_t)spv::StorageClass::PushConstant, m.tFloat });
     if (vFrag)

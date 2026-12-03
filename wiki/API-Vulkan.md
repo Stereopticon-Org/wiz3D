@@ -6,7 +6,7 @@
 
 - `vulkan-1.dll` next to the game's `.exe` is a proxy: it forwards every call to the system Vulkan loader and tells that loader to chain the layer from the same folder. No registry entries, no admin rights.
 - The layer patches vertex shaders to shift the right eye, gives scene images a right-eye copy, replays each pass for the right eye, and patches camera constants and screen-space shaders so lighting, shadows and reflections agree between the eyes.
-- DLSS gets a right-eye twin at the NGX boundary. DLSS Frame Generation over Streamline gets both eyes squeezed into one image.
+- DLSS gets a right-eye twin at the NGX boundary. DLSS Frame Generation over Streamline gets both eyes squeezed into one image; a game that calls it directly gets one per eye.
 - Details for developers: `S3DWrapperVK/README.md`.
 
 ## Install path
@@ -33,8 +33,9 @@ Rules that apply to every title:
 
 | Situation | Hosts | What to do |
 |---|---|---|
-| The host ships its own `vulkan-1.dll` in the game folder | The Last Guardian, inFAMOUS Second Son (`out\`) | Rename theirs (keep it as a backup) and copy the wiz3D proxy in its place. The proxy uses the system loader, so the GPU driver's Vulkan runtime must be installed. |
+| The host ships its own `vulkan-1.dll` in the game folder | The Last Guardian, inFAMOUS Second Son (`out\`), No Man's Sky (`Binaries\`) | Rename theirs (keep it as a backup) and copy the wiz3D proxy in its place. The proxy uses the system loader, so the GPU driver's Vulkan runtime must be installed. |
 | The host refuses a `vulkan-1.dll` outside the Windows folder | RPCS3 ("module vulkan-1.dll was incorrectly installed") | **No proxy.** Copy everything except `vulkan-1.dll` and start the host through a script that sets two variables: see [RPCS3](#rpcs3). |
+| The host loads `vulkan-1.dll` from the Windows folder only, so the proxy is never used | Triforce, Longshot | **No proxy**, as above: see [Ocarina of Time native ports](#ocarina-of-time-native-ports). |
 | The host copies or hard-links the DLLs in its folder | KytyPS5 (its shader precompile) | **No proxy.** Put everything except `vulkan-1.dll` in a `wiz3D\` subfolder and name it in `launch.json`: see [Demon's Souls](#demons-souls-kytyps5). |
 
 Any host can use the no-proxy route. The two variables are:
@@ -75,6 +76,7 @@ Versions are the ones each title was accepted on. "Folder" is where the release 
 | DOOM (2016) | Steam build of 2026-11 (version not recorded) | Next to `DOOMx64vk.exe` | Graphics API: Vulkan (the game then runs `DOOMx64vk.exe`). | ✅ Working |
 | DOOM Eternal | Version not recorded | Next to `DOOMEternalx64vk.exe` | **Video settings: "Present From Compute" Off.** | ✅ Working |
 | Wolfenstein II: The New Colossus | Xbox app package 1.5.0.0 | Next to `NewColossus_x64vk.exe` (the `Content` folder) | **`OutputMode` SRWeave.** The game presents from a compute queue (see below). | ✅ Working |
+| No Man's Sky | Xbox app package 7.16.0.0 | Next to `NMS.exe` (`Content\Binaries`), replacing the game's own `vulkan-1.dll` | Keep a backup of the game's `vulkan-1.dll`. A game update puts it back and the game runs in 2D: copy the wiz3D one again. | ✅ Working |
 
 ### Emulators
 
@@ -88,13 +90,21 @@ Versions are the ones each title was accepted on. "Folder" is where the release 
 | Gran Turismo 5, Gran Turismo 6, Killzone 2, Killzone 3, Killzone HD | RPCS3 0.0.43-20561 | RPCS3's folder, **without** `vulkan-1.dll` | Start RPCS3 through the script below. Per-game config: "3D Display" off. | ✅ Working (accepted on 20561; 20607 not yet re-run) |
 | Demon's Souls (PPSA01341, 1.07) | KytyPS5 (chenxiao07 fork) v20261102 | `<KytyPS5>\wiz3D\`, **without** `vulkan-1.dll` | `launch.json` environment and the 3D shader precompile below. | ✅ Working |
 
+### Other native ports
+
+| Game | Port and tested version | Folder | Requirements | Status |
+|---|---|---|---|---|
+| Astro Bot (PPSA21567, 01.019) | AstroHybrid 1.2.33 | `AstroBotPC\Build\RunHybrid\` | A page file that can grow to 32 GB or more: level loads need about 60 GB of committed memory in all. Tested with the "Faster" lighting executables. | ✅ Working |
+| Ocarina of Time Remake | Triforce 0.9.1 | Next to `Triforce.exe`, **without** `vulkan-1.dll` | Start it through the script below. | ✅ Working |
+| Ocarina of Time Remake | Longshot (build of 2026-12) | `Longshot\wiz3D\`, **without** `vulkan-1.dll` | Start it through the script below. | ✅ Working |
+
 ### PS4 ports (shadPS4-based)
 
 All of these start from a launcher; the files go next to the game process.
 
 | Game | Port and tested version | Folder | Requirements | Status |
 |---|---|---|---|---|
-| Bloodborne (CUSA03173, 1.09) | bbport, Jgamrot fork (`bb-probe.exe` of 2026-10-17) | `bbport-windows\bin\` | None. | ✅ Working |
+| Bloodborne (CUSA03173, 1.09) | bbport: Supermedo 1.9.8.6, or the Jgamrot fork (`bb-probe.exe` of 2026-10-17) | `bbport-windows\bin\` | None. | ✅ Working |
 | Shadow of the Colossus | ShadowOfTheColossus-PC 0.75 | `SotC-PC\bin\` | **Launcher, Effects: atmospheric fog Off** (`"fx_fog": false` in `user\launcher_settings.json`). | ✅ Working |
 | Uncharted: The Nathan Drake Collection | uncharted-windows (`bb-probe.exe` of 2026-11-16) | `uncharted-windows\bin\` | None. | ✅ Working |
 | The Last Guardian (CUSA03627, 1.03) | tlg_pc v2026.11.14 | `tlg-windows-x86_64\out\`, replacing the port's own `vulkan-1.dll` | Keep a backup of the port's `vulkan-1.dll`. | ✅ Working |
@@ -111,10 +121,14 @@ Tested = run in stereo and accepted. Untested = never run with this wrapper; it 
 |---|---|---|---|
 | Red Dead Redemption 2 | ✅ DLSS tested | Untested | Untested |
 | DOOM Eternal | ✅ DLSS tested | Untested | n/a |
-| Bloodborne | ✅ DLSS tested | Untested | Untested |
+| Bloodborne | ✅ DLSS tested | ✅ Tested (2x, Supermedo's port) | Untested |
 | Shadow of the Colossus | ✅ DLSS tested | ✅ Tested | Untested |
 | DriveClub | ✅ DLAA tested | Untested | Untested |
 | Demon's Souls | ✅ DLSS tested | ✅ Tested (2x) | Untested |
+| Astro Bot | ✅ DLSS tested | ✅ Tested (4x) | Untested |
+| Triforce | ✅ DLSS and DLAA tested | Untested | Untested |
+| Longshot | ✅ DLSS tested | Untested | Untested |
+| No Man's Sky | ✅ DLAA tested | Untested | Untested |
 | Uncharted | Untested | Untested | ✅ Tested (FSR 4 anti-aliasing + FSR 1) |
 | The Last Guardian | Untested | Untested | ✅ Tested |
 | inFAMOUS Second Son | ❌ No stereo with the DLSS upscaler | Untested | ✅ Tested |
@@ -122,7 +136,7 @@ Tested = run in stereo and accepted. Untested = never run with this wrapper; it 
 | RPCS3 titles | n/a | n/a | ✅ Tested (RPCS3's own FSR output) |
 | DOOM (2016), Wolfenstein II, Cemu, Ryubing, Lichii titles | n/a | n/a | n/a |
 
-Frame generation carries both eyes in one image, so each eye has half the horizontal resolution while it is on.
+Frame generation over Streamline carries both eyes in one image, so each eye has half the horizontal resolution while it is on. Bloodborne calls DLSS Frame Generation directly: each eye gets its own, at full resolution.
 
 ## RPCS3
 
@@ -142,6 +156,49 @@ start "" "%~dp0rpcs3.exe" %*
 3. In each game's custom configuration, leave RPCS3's own "3D Display" off: with it on, both would shift the image.
 4. Killzone HD and Gran Turismo 6 need "Read Color Buffers" on, as they do without wiz3D.
 5. The layer stays loaded until RPCS3's main window closes. Close RPCS3 completely before replacing the files.
+
+## Ocarina of Time native ports
+
+Triforce and Longshot, the native ports of the Ocarina of Time Remake, load `vulkan-1.dll` from the Windows folder only, so the proxy is never used. Each needs a launch script. Started from their own `.exe`, they run in plain 2D.
+
+### Triforce
+
+1. Copy the contents of `Stereo-Injector/Vulkan/64-bit/` **except `vulkan-1.dll`** into the folder holding `Triforce.exe`.
+2. Save this next to `Triforce.exe` as `Triforce_3d.cmd` and always start the game with it:
+
+```bat
+@echo off
+cd /d "%~dp0"
+set "VK_ADD_LAYER_PATH=%~dp0"
+set "VK_LOADER_LAYERS_ENABLE=VK_LAYER_wiz3D_stereo"
+set "RX_VK_PIPE_SKIP=0"
+start "" "%~dp0Triforce.exe" %*
+```
+
+### Longshot
+
+1. Make a `wiz3D` folder next to `Longshot.exe` and copy the contents of `Stereo-Injector/Vulkan/64-bit/` **except `vulkan-1.dll`** into it. There, a rebuild of the game does not remove them.
+2. Save this next to `Longshot.exe` as `Longshot_3D.cmd` and always start Longshot with it:
+
+```bat
+@echo off
+cd /d "%~dp0"
+set "HOS_SANDBOX=0"
+set "VK_ADD_LAYER_PATH=%~dp0wiz3D\"
+set "VK_LOADER_LAYERS_ENABLE=VK_LAYER_wiz3D_stereo"
+start "" "%~dp0Longshot.exe" %*
+```
+
+### What the variables do
+
+| Variable | Script | Effect |
+|---|---|---|
+| `VK_ADD_LAYER_PATH` | Both | The folder holding `VK_LAYER_wiz3D_stereo.json`. |
+| `VK_LOADER_LAYERS_ENABLE` | Both | Turns the wiz3D layer on. |
+| `RX_VK_PIPE_SKIP=0` | Triforce | The game's own setting: it waits for a shader that is still compiling (a short hitch) and does not leave the object out for a moment (a blink). |
+| `HOS_SANDBOX=0` | Longshot | Longshot's own setting: the game runs outside its sandbox, which cannot load the layer. This also removes the sandbox's protection. |
+
+With DLSS, use a fixed render resolution: dynamic resolution can drop below DLSS's range for a moment and show one dark frame.
 
 ## Demon's Souls (KytyPS5)
 
@@ -176,6 +233,7 @@ pause
    - It takes the options of the emulator's `precompile-windows.ps1` (`-Quick` for only the shaders recorded play used, `-Jobs N`).
    - A full run takes hours; it resumes when interrupted, and the game can start once it prints "ready to play".
    - **Run it again after every KytyPS5 update and every new wiz3D release**: both change the pipelines.
+   - After a new wiz3D release, first delete `_PipelineCache\static\<title>_<version>.blobs`. The precompile knows the pipelines by the emulator's own shaders, so it would keep the old 3D ones.
 
 4. Frame generation is not active on the title screen or in menus; judge it in gameplay.
 
@@ -188,7 +246,7 @@ pause
 - Mario Kart World (Lichii): the shadows under the vehicles are wrong.
 - Gran Turismo Sport with DLSS Frame Generation has not been run.
 - DOOM: The Dark Ages hangs with the layer and has no profile.
-- Under frame generation each eye has half the horizontal resolution.
+- Under frame generation over Streamline each eye has half the horizontal resolution.
 
 ## Performance note
 

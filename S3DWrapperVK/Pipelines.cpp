@@ -193,6 +193,29 @@ static VkResult CreateShaderModuleImpl(
         VkShaderModuleCreateInfo ci = *pCreateInfo;
         if (!unmodified) { ci.codeSize = patched.size() * 4; ci.pCode = patched.data(); }
         VkResult r = d->CreateShaderModule(device, &ci, pAllocator, pShaderModule);
+        // The VS (or a listed TES) with its clip copies shifted, for pipelines whose FS reads the screen there. On the
+        // constants path too: a served draw's set has sep 0 (its matrix moved both), a fallback draw shifts both.
+        auto makeVaryTwin = [&](ShaderModuleInfo& info, uint32_t crc)
+        {
+            const bool varyStage = model == spv::ExecutionModel::Vertex ||
+                (model == spv::ExecutionModel::TessellationEvaluation && ScreenReadTes(crc));
+            const bool skyVs = (Vk().VKComputeRemap >= 3 && Vk().VKPushDeltas && ComputeRemapSkyVS(crc)) || (Traits().skyTwins && GtsSkyVS(crc));
+            if (!(posVaryings || skyVs) || !Vk().VKScreenReadVaryings || !varyStage) return;
+            std::vector<uint32_t> vt;
+            const char* why = "";
+            spv::ExecutionModel m3;
+            SpirvRules vary;
+            vary.forceVaryings = true;
+            vary.screenUv = screenUv;
+            if (!PatchSpirv(pCreateInfo->pCode, words, vary, vt, &why, &m3)) return;
+            VkShaderModuleCreateInfo vci = *pCreateInfo;
+            vci.codeSize = vt.size() * 4;
+            vci.pCode = vt.data();
+            if (d->CreateShaderModule(device, &vci, pAllocator, &info.varyTwin) != VK_SUCCESS) info.varyTwin = VK_NULL_HANDLE;
+            if (skyVs) Log("[spv] %08X sky VS: rays from the right eye's x, twin %s\n", crc, info.varyTwin ? "made" : "NOT made");
+            else Log("[screenread] VS %08X: %u clip copies move in its twin%s\n", crc, posVaryings, info.varyTwin ? "" : " (module creation FAILED)");
+            if (Vk().VKDumpModifiedShaders >= 2) DumpSpirv(skyVs ? "sky" : "vary", crc, vt.data(), vt.size());
+        };
         if (byConstants && r == VK_SUCCESS)
         {
             ShaderModuleInfo info;
@@ -206,6 +229,7 @@ static VkResult CreateShaderModuleImpl(
             info.posMask = posMask;
             info.crc = Crc32(pCreateInfo->pCode, pCreateInfo->codeSize);
             info.posVaryings = posVaryings;
+            if (!unmodified) makeVaryTwin(info, info.crc);
             FamiliesOnPositionShader(info.crc);
             std::lock_guard<std::shared_mutex> g(d->lock);
             for (const PositionUse& u : uses) if (u.matrix) ++d->positionUse[u.binding][u.offset];
@@ -236,29 +260,7 @@ static VkResult CreateShaderModuleImpl(
             info.ndcVaryings = ndcVaryings;
             info.unitW = model == spv::ExecutionModel::Vertex && PositionWIsOne(pCreateInfo->pCode, words);
             if (Traits().flatNoDepthDraws && model == spv::ExecutionModel::Vertex) info.rsxInputs = CountRsxVertexInputs(pCreateInfo->pCode, words);
-            // The VS (or a listed TES) with its clip copies shifted, for pipelines whose FS reads the screen there.
-            const bool varyStage = model == spv::ExecutionModel::Vertex ||
-                (model == spv::ExecutionModel::TessellationEvaluation && ScreenReadTes(crc));
-            const bool skyVs = (Vk().VKComputeRemap >= 3 && Vk().VKPushDeltas && ComputeRemapSkyVS(crc)) || (Traits().skyTwins && GtsSkyVS(crc));
-            if ((posVaryings || skyVs) && Vk().VKScreenReadVaryings && varyStage)
-            {
-                std::vector<uint32_t> vt;
-                const char* why = "";
-                spv::ExecutionModel m3;
-                SpirvRules vary;
-                vary.forceVaryings = true;
-                vary.screenUv = screenUv;
-                if (PatchSpirv(pCreateInfo->pCode, words, vary, vt, &why, &m3))
-                {
-                    VkShaderModuleCreateInfo vci = *pCreateInfo;
-                    vci.codeSize = vt.size() * 4;
-                    vci.pCode = vt.data();
-                    if (d->CreateShaderModule(device, &vci, pAllocator, &info.varyTwin) != VK_SUCCESS) info.varyTwin = VK_NULL_HANDLE;
-                    if (skyVs) Log("[spv] %08X sky VS: rays from the right eye's x, twin %s\n", crc, info.varyTwin ? "made" : "NOT made");
-                    else Log("[screenread] VS %08X: %u clip copies move in its twin%s\n", crc, posVaryings, info.varyTwin ? "" : " (module creation FAILED)");
-                    if (Vk().VKDumpModifiedShaders >= 2) DumpSpirv(skyVs ? "sky" : "vary", crc, vt.data(), vt.size());
-                }
-            }
+            makeVaryTwin(info, crc);
             // The sprite VS's twin, moved by its depth's parallax (EmitSpriteShift).
             if (model == spv::ExecutionModel::Vertex && Vk().VKFsCameraWindows && CameraSpriteVS(crc))
             {
@@ -407,8 +409,21 @@ static VkResult CreateShaderModuleImpl(
     // Compute modules land here; the writable-storage list feeds the
     // dispatch-replay gate (BindComputeShadows).
     std::vector<uint64_t> sw;
-    AnalyzeStorageWrites(pCreateInfo->pCode, words, sw);
-    VkResult tail = d->CreateShaderModule(device, pCreateInfo, pAllocator, pShaderModule);
+    bool countsOnly = false;
+    AnalyzeStorageWrites(pCreateInfo->pCode, words, sw, &countsOnly);
+    // VKFarPlaneRays: the FS itself carries the right eye's skew (fsSep, 0 in the left eye's set).
+    std::vector<uint32_t> farCode;
+    unsigned farRays = 0;
+    VkShaderModuleCreateInfo tci = *pCreateInfo;
+    if (Vk().VKFarPlaneRays && PatchFarRaysFS(pCreateInfo->pCode, words, kStereoSet, farCode, &farRays))
+    {
+        tci.codeSize = farCode.size() * 4;
+        tci.pCode = farCode.data();
+        Log("[farray] FS %08X: %u far-plane view ray(s) or point(s) at the right eye's x\n", Crc32(pCreateInfo->pCode, pCreateInfo->codeSize), farRays);
+        if (Vk().VKDumpModifiedShaders >= 2) DumpSpirv("farray", Crc32(pCreateInfo->pCode, pCreateInfo->codeSize), farCode.data(), farCode.size());
+    }
+    VkResult tail = d->CreateShaderModule(device, &tci, pAllocator, pShaderModule);
+    if (tail != VK_SUCCESS && tci.pCode != pCreateInfo->pCode) tail = d->CreateShaderModule(device, pCreateInfo, pAllocator, pShaderModule);
     // Every module is recorded (not only writers) so the Ctrl+F9 rows can name a pipeline's fragment shader.
     if (tail == VK_SUCCESS)
     {
@@ -425,6 +440,7 @@ static VkResult CreateShaderModuleImpl(
         info.selfShifted = false;
         info.gsPassthrough = info.model == spv::ExecutionModel::Geometry && !strcmp(reason, "noEmit");
         info.storageWrites = std::move(sw);
+        info.countsOnly = countsOnly;
         if (info.model == spv::ExecutionModel::Fragment)
             for (size_t i = 5; i + 3 < words; )
             {
@@ -526,6 +542,9 @@ static VkResult CreateShaderModuleImpl(
             rules.froxelLookups = Vk().VKFroxelLookups;
             rules.fragRays = level >= 3 && Vk().VKFragCoordRays;
             rules.cornerRays = Vk().VKFroxelCornerRays;
+            rules.fmaRows = Traits().fusedMad || (rules.uvAffine && rules.fragRays);
+            rules.prevClip = Vk().VKShiftPrevClipVaryings;
+            rules.reflections = level >= 4 && Vk().VKWaterReflections;
             ComputeRemapCounts c;
             bool remapped = PatchComputeRemap(src, srcWords, kStereoSet, rules, ct, c);
             // (1/FragCoord.w) * (v * FragCoord.w) is v only where w is 1: that twin serves unit-w pipelines alone.
@@ -752,12 +771,34 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroyShaderEXT(VkDevice device, VkShade
     d->DestroyShaderEXT(device, shader, pAllocator);
 }
 
+// A stage named by its module identifier carries no code to patch: the caller is told it is in no cache and sends the
+// code (such a pipeline always carries VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT).
+static bool NamedByIdentifier(const VkPipelineShaderStageCreateInfo& st)
+{
+    if (st.module) return false;
+    for (auto p = (const VkBaseInStructure*)st.pNext; p; p = p->pNext)
+        if (p->sType == VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_MODULE_IDENTIFIER_CREATE_INFO_EXT &&
+            ((const VkPipelineShaderStageModuleIdentifierCreateInfoEXT*)p)->identifierSize) return true;
+    return false;
+}
+
+static VkResult RefuseIdentifiers(uint32_t count, VkPipeline* pPipelines)
+{
+    static std::atomic<bool> s_logged{ false };
+    if (!s_logged.exchange(true)) Log("[pipe] pipelines named by shader module identifiers are asked for with their code\n");
+    std::fill(pPipelines, pPipelines + count, VkPipeline(VK_NULL_HANDLE));
+    return VK_PIPELINE_COMPILE_REQUIRED;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateGraphicsPipelines(
     VkDevice device, VkPipelineCache cache, uint32_t count, const VkGraphicsPipelineCreateInfo* pCreateInfos,
     const VkAllocationCallbacks* pAllocator, VkPipeline* pPipelines)
 {
     DeviceData* d = FindDevice(device);
     if (!d) return VK_ERROR_DEVICE_LOST;
+    for (uint32_t i = 0; i < count; ++i)
+        for (uint32_t k = 0; k < pCreateInfos[i].stageCount; ++k)
+            if (NamedByIdentifier(pCreateInfos[i].pStages[k])) return RefuseIdentifiers(count, pPipelines);
     // Only the last position-writing stage shifts: with a tessellation or geometry stage present, the vertex stage
     // reverts to its original module, unless the geometry stage is a passthrough that forwards the VS's Position.
     std::vector<VkGraphicsPipelineCreateInfo> infos(pCreateInfos, pCreateInfos + count);
@@ -1098,6 +1139,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateComputePipelines(
 {
     DeviceData* d = FindDevice(device);
     if (!d) return VK_ERROR_DEVICE_LOST;
+    for (uint32_t i = 0; i < count; ++i)
+        if (NamedByIdentifier(pCreateInfos[i].stage)) return RefuseIdentifiers(count, pPipelines);
     // VKComputeRemap: the twin needs set 8, so only a layout that carries it takes the twin.
     std::vector<VkComputePipelineCreateInfo> infos(pCreateInfos, pCreateInfos + count);
     std::vector<uint8_t> remap(count, 0);
@@ -1124,7 +1167,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateComputePipelines(
         info.remapCS = remap[i] != 0;
         if (pCreateInfos[i].stage.module == VK_NULL_HANDLE) ++d->statUnseenPipelines;   // inline SPIR-V or binaries
         auto mit = d->shaderModules.find(pCreateInfos[i].stage.module);
-        if (mit != d->shaderModules.end()) { info.storageWrites = mit->second.storageWrites; info.csCrc = mit->second.crc; }
+        if (mit != d->shaderModules.end())
+        {
+            info.storageWrites = mit->second.storageWrites;
+            info.countsOnly = mit->second.countsOnly;
+            info.csCrc = mit->second.crc;
+        }
         d->pipelines[pPipelines[i]] = info;
     }
     return r;

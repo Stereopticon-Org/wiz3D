@@ -12,12 +12,14 @@ The proxy forwards every loader export to the system `vulkan-1.dll`. Before the 
 folder first in `VK_ADD_LAYER_PATH` and the layer first in `VK_LOADER_LAYERS_ENABLE`, keeping any values already set.
 The loader then chains `S3DWrapperVK.dll` like any other layer: no registry entries and no admin rights.
 
-Hosts that load the layer themselves (emulators) set those two variables instead of using the proxy.
+A host that refuses a `vulkan-1.dll` beside it (RPCS3), or loads the system's only (Triforce, Longshot), is started with
+those two variables set instead of the proxy. The launch scripts are in `wiki/API-Vulkan.md`.
 
 ## Stereo model
 
 - **Vertex stages** get `x += sep * (w - conv)` after their own body, from a uniform block the layer owns at descriptor
-  set 8 (`kStereoSet`). Pipeline layouts are padded so that set is free (`SpirvPatch.cpp`, `Pipelines.cpp`).
+  set 8 (`kStereoSet`). Pipeline layouts are padded so that set is free (`SpirvPatch.cpp`, `Pipelines.cpp`). On the far
+  plane (z = w, or a viewport depth range of [1, 1]) the shift is `sep * w`: a sky is at infinity wherever it is drawn.
 - **Images** that look like scene targets get a right-eye sibling bound into a mirror of the game's memory at the same
   offset, with sibling views and framebuffers (`Resources.cpp`; the rules are `StereoHeuristic.h`'s).
 - **Passes** into a sibling-backed framebuffer, or dynamic rendering into sibling views, are recorded and replayed for
@@ -34,8 +36,11 @@ Hosts that load the layer themselves (emulators) set those two variables instead
   (`ScreenshotVK.cpp`).
 - **Separation and convergence** follow DX11: `sep = StereoBase * One_div_ZPS` scaled by the camera's P11, and
   `conv = 1 / One_div_ZPS` at either sign (`StereoParams.cpp`). Changed inputs are saved five seconds after the last change.
-- **DLSS-SR** gets a right-eye twin feature with its own history at the NGX exports (`NgxVK.cpp`).
-- **DLSS-G** over Streamline gets both eyes squeezed into one image, depth and motion too (`FrameGenVK.cpp`).
+- **DLSS-SR** gets a right-eye twin feature with its own history at the NGX exports (`NgxVK.cpp`). Its motion vectors are
+  the ones replayed for the right eye, or a shifted copy of the left's where the image has no right-eye sibling.
+- **DLSS-G** over Streamline gets both eyes squeezed into one image, depth and motion too (`FrameGenVK.cpp`). Each present
+  takes the inputs tagged for its own frame number. A game that calls DLSS-G through NGX itself (Bloodborne's port) gets a
+  right-eye twin feature instead, like DLSS-SR, at full resolution (`NgxVK.cpp`).
 
 ### The constants path (`DetectInverseMatrix`)
 
@@ -62,7 +67,8 @@ Per-game behaviour comes from the game's `<Profile>` in `BaseProfile.xml`, read 
 - **Families** are engine or host modules enabled by one element each (`FamilyVK.h`): `<VKRage>` (`RageVK.cpp`),
   `<VKRpcs3>` (`RsxVK.cpp`), `<VKShadPS4>` (`ShadPs4VK.cpp`), `<VKShadGT>` (`ShadGtVK.cpp`) and `<VKKyty>`
   (`KytyVK.cpp`). Their children list the shaders each rule applies to, by CRC, and the engine's block layout. The
-  shared files reach a family only through `Traits()` and the `Families*` queries.
+  shared files reach a family only through `Traits()` and the `Families*` queries. `<VKKyty>` also takes `<ChainWriter>`:
+  compute shaders that fill lists and indirect arguments through bound buffers, run once per eye (`KytyTiles.cpp`).
 - A game with no profile runs the core defaults.
 
 ## Logs

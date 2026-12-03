@@ -211,6 +211,13 @@
 			</Preset>
 		</Presets>
 	</Profile>
+	<Profile Name="No Man's Sky">
+		<File Name="NMS.exe" />
+		<!-- Distant and fog halos: FS sample the G-buffer at a copy of the clip position the VS keeps; it is shifted too -->
+		<VKScreenReadVaryings Value="1"/>
+		<!-- Clouds, sunlight, shadows and water: rays and positions built from the far plane with the left camera -->
+		<VKFarPlaneRays Value="1"/>
+	</Profile>
 	<Profile Name="Cemu">
 		<File Name="Cemu.exe" />
 		<!-- Wii U: register-chain positions, screen varyings, edge crop; the separation scale is BOTW's projection P00 -->
@@ -228,6 +235,9 @@
 	</Profile>
 	<Profile Name="Lichii">
 		<File Name="lichii.exe" />
+		<!-- Native ports of the Ocarina of Time Remake it emulates: the same shaders through other translators -->
+		<File Name="Triforce.exe" />
+		<File Name="longshot-game.exe" />
 		<!-- Eden: descriptor buffers and depth-bias control hidden, mesh draws replayed, occlusion counted in both eyes -->
 		<VKSmallDrawUnshift Value="0"/>
 		<VKDynamicRendering Value="1"/>
@@ -245,6 +255,10 @@
 		<VKFragCoordRays Value="1"/>
 		<VKOcclusionBothEyes Value="1"/>
 		<VKUnitWEpsilon Value="0.000001"/>
+		<!-- Motion vectors for DLSS: last frame's position moves with this frame's -->
+		<VKShiftPrevClipVaryings Value="1"/>
+		<!-- Water: highlights and marched reflections from this eye, at their mirrored depth -->
+		<VKWaterReflections Value="1"/>
 	</Profile>
 	<Profile Name="RPCS3">
 		<File Name="rpcs3.exe" />
@@ -278,6 +292,46 @@
 			<TileChain ComputeShader="0x2F06C6E3" Lists="108"/>
 			<!-- Projects its position back to the screen for its depth reads: the remap leaves it alone -->
 			<RemapSkipped ComputeShader="0x2C9F3155"/>
+		</VKKyty>
+	</Profile>
+	<Profile Name="Astro Bot (AstroHybrid)">
+		<!-- A native port rendering through KytyPS5's GPU code (kyty_gpu.dll); one exe per lighting mode and aspect ratio -->
+		<File Name="AstroBot.exe" />
+		<File Name="AstroBot-Ultrawide.exe" />
+		<File Name="AstroBot-SuperUltrawide.exe" />
+		<File Name="AstroBot-NonRT.exe" />
+		<File Name="AstroBot-NonRT-SoftAssert.exe" />
+		<File Name="AstroBot-NonRT-Ultrawide.exe" />
+		<File Name="AstroBot-NonRT-Ultrawide-SoftAssert.exe" />
+		<File Name="AstroBot-NonRT-SuperUltrawide.exe" />
+		<File Name="AstroBot-NonRT-SuperUltrawide-SoftAssert.exe" />
+		<!-- KytyPS5's renderer switches; the inverse-matrix scan off: it fed the right eye stale terrain constants -->
+		<DetectInverseMatrix Value="0"/>
+		<VKSmallDrawUnshift Value="0"/>
+		<VKGprPositionChain Value="1"/>
+		<VKDynamicRendering Value="1"/>
+		<VKDoubleTransferImages Value="1"/>
+		<VKShiftPrevClipVaryings Value="1"/>
+		<VKPushConstantOrder Value="1"/>
+		<VKComputeRemap Value="1"/>
+		<VKDoubleFroxelVolumes Value="1"/>
+		<!-- The hotkeys' separation is too strong here: half of it, half of each step -->
+		<VKSeparationScale Value="0.5"/>
+		<!-- As Wolfenstein II: characters near the camera have vertices inside the default unit-w band (stretching) -->
+		<VKUnitWEpsilon Value="0.000001"/>
+		<!-- As Lichii: dust and other effects are mesh-shader draws, replayed for the right eye -->
+		<VKMeshDraws Value="1"/>
+		<!-- As Wolfenstein II: fog volume cells placed per eye by the frustum's corner rays -->
+		<VKFroxelCornerRays Value="1"/>
+		<!-- As No Man's Sky: fog shells fade against depth at a copy of the clip position -->
+		<VKScreenReadVaryings Value="1"/>
+		<VKKyty Value="1">
+			<!-- Lighting tile classifiers and arg writers, which fill lists, indirect args and counters through bound
+			     buffer ranges: they run per eye too, the right eye's ranges swapped in (KytyTiles.cpp) -->
+			<ChainWriter ComputeShader="0x329F685A"/>
+			<ChainWriter ComputeShader="0xEB44A971"/>
+			<ChainWriter ComputeShader="0x0AA90516"/>
+			<ChainWriter ComputeShader="0x7E3F875A"/>
 		</VKKyty>
 	</Profile>
 	<!-- The PS4 ports built on shadPS4: one block, which each port's profile names with <Engine Value="shadPS4"/> -->

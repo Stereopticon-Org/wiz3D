@@ -813,12 +813,13 @@ bool BufferClaimSibling(DeviceData* d, VkBuffer buf, VkBuffer* sibling)
     return true;
 }
 
-// The copy of a uniform block the right eye's set binds (d->lock held): the game's buffer for no camera key or no
-// sibling yet, the claim sibling for a claimMirror key that has one, else the shared sibling.
-RightSource ConstantsRightSource(DeviceData* d, VkDescriptorSetLayout layout, uint32_t binding, VkBuffer buffer, VkBuffer* copy)
+// The copy of a uniform block the right eye's set binds (d->lock held): the game's buffer for no camera key, no sibling
+// yet, or a range under 64 bytes (no matrix, never mirrored); the claim sibling for a claimMirror key; else the shared one.
+RightSource ConstantsRightSource(DeviceData* d, VkDescriptorSetLayout layout, uint32_t binding, VkBuffer buffer, VkBuffer* copy,
+                                 VkDeviceSize range)
 {
     VkBuffer sib;
-    if (!ConstantsRangeIsStereo(d, layout, binding) || !BufferSibling(d, buffer, &sib)) return RightSource::Game;
+    if (range < 64 || !ConstantsRangeIsStereo(d, layout, binding) || !BufferSibling(d, buffer, &sib)) return RightSource::Game;
     if (Traits().claimMirror && !d->claimMirrorKeys.empty() && d->claimMirrorKeys.count(LearnKey(layout, binding)) && BufferClaimSibling(d, buffer, copy))
         return RightSource::ClaimSibling;
     *copy = sib;

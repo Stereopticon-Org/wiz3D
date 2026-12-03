@@ -3,8 +3,8 @@
 * Copyright (C) Akshay Hegde 2026
 */
 
-// DLSS-SR at the NGX exports: each feature gets a right-eye twin with its own history, evaluated on the siblings.
-// The upscale itself is opaque binary-import kernels, so it cannot be replayed per eye (S3DWrapper12/NGX12.cpp).
+// DLSS-SR, and DLSS-G without Streamline, at the NGX exports: each feature gets a right-eye twin with its own history,
+// evaluated on the siblings. The kernels are opaque binary imports, so no replay reaches them (S3DWrapper12/NGX12.cpp).
 
 #include "Layer.h"
 #include "../S3DAPI/GlobalData.h"
@@ -73,8 +73,17 @@ static const char* const kResKeys[kKeyCount] = {
     "ExposureTexture", "TransparencyMask", "DLSS.Input.Bias.Current.Color.Mask",
 };
 
-// Left handle -> right twin, and every handle's feature id: DLSS-G (feature 11) evaluates through this same export
-// with Streamline's parameter object, which must pass through untouched.
+// DLSS-G's resource slots, its three outputs first.
+static const int kFgKeyCount = 10;
+static const char* const kFgKeys[kFgKeyCount] = {
+    "DLSSG.OutputInterpolated", "DLSSG.OutputReal", "DLSSG.OutputDisableInterpolation", "DLSSG.Backbuffer", "DLSSG.HUDLess",
+    "DLSSG.Depth", "DLSSG.MVecs", "DLSSG.UI", "DLSSG.UIAlpha", "DLSSG.BidirectionalDistortionField",
+};
+
+// The features that get a right-eye twin: DLSS-SR (1), and DLSS-G (11) unless Streamline runs it (FrameGenVK.cpp).
+static bool TwinnedFeature(int id) { return id == 1 ? Vk().VKStereoDLSS : id == 11 && Vk().VKFrameGen && !FgOn(); }
+
+// Left handle -> right twin, and every handle's feature id: all features evaluate through the same export.
 static SRWLOCK s_lock = SRWLOCK_INIT;
 static void*   s_pairLeft[8];
 static void*   s_pairRight[8];
@@ -150,7 +159,7 @@ static UINT64 Hooked_Create(UINT64 a0, UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a
     const UINT64 r = s_route[R].create(a0, a1, a2, a3, a4, a5, a6, a7);
     Log("NGX VK CreateFeature (route %d): feature=%d -> 0x%08X handle=%p\n", R, (int)a1, (unsigned)r, a3 ? *(void**)a3 : nullptr);
     if (r == 0x1 && a3 && *(void**)a3) NoteFeature(*(void**)a3, (int)a1);
-    if (r == 0x1 && a1 == 1 && a3 && *(void**)a3 && Vk().VKStereoDLSS)
+    if (r == 0x1 && a3 && *(void**)a3 && TwinnedFeature((int)a1))
     {
         // The twin's init work is eye-agnostic; created in the same cb.
         void* rightHandle = nullptr;
@@ -177,7 +186,7 @@ static UINT64 Hooked_Create1(UINT64 a0, UINT64 a1, UINT64 a2, UINT64 a3, UINT64 
     const UINT64 r = s_route[R].create1(a0, a1, a2, a3, a4, a5, a6, a7);
     Log("NGX VK CreateFeature1 (route %d): feature=%d -> 0x%08X handle=%p\n", R, (int)a2, (unsigned)r, a4 ? *(void**)a4 : nullptr);
     if (r == 0x1 && a4 && *(void**)a4) NoteFeature(*(void**)a4, (int)a2);
-    if (r == 0x1 && a2 == 1 && a4 && *(void**)a4 && Vk().VKStereoDLSS)
+    if (r == 0x1 && a4 && *(void**)a4 && TwinnedFeature((int)a2))
     {
         void* rightHandle = nullptr;
         const UINT64 rr = s_route[R].create1(a0, a1, a2, a3, (UINT64)&rightHandle, a5, a6, a7);
@@ -200,14 +209,12 @@ struct NgxScope { NgxScope() { ++t_ngxNest; ++t_foreignCalls; } ~NgxScope() { --
 // 0.4.5 per-eye MV twin for DLSS-SR.
 // -----------------------------------------------------------------------------
 // The DLSS-SR right-eye feature twin evaluates with the sibling image set
-// (color sibling, depth sibling, MV sibling, ...). Color + depth siblings
-// carry genuine right-eye data (wiz3D replays geometry for the right eye).
-// The MV sibling does NOT: the game produces one MV buffer per frame, and
-// wiz3D's mono-doubled MV sibling is a mirror of the left eye's MV content.
-// So the right-eye temporal reconstruction looks up previous-frame samples
-// at the LEFT eye's pixel positions instead of the right eye's -- which
-// shows up as flicker on moving objects (worse during camera motion where
-// MV magnitudes are large). Reported by Longshot on Zelda OoR Recomp.
+// (color sibling, depth sibling, MV sibling, ...), which carry genuine
+// right-eye data: the MV pass is replayed for the right eye like any other.
+// A game whose MV image has no sibling (compute-written, not doubled) has
+// only the left's MVs, and the right-eye temporal reconstruction would look
+// up previous-frame samples at the LEFT eye's pixel positions -- flicker on
+// moving objects, worse during camera motion where MV magnitudes are large.
 //
 // Fix: before right-eye EvaluateFeature, record a CmdCopyImage into a per-
 // device scratch that reads the game's MV at pixel (X + shiftPx, Y) and
@@ -383,20 +390,53 @@ void NgxMvTwinDestroy(DeviceData* d)
     d->dlssMvTwinFmt = VK_FORMAT_UNDEFINED; d->dlssMvTwinW = 0; d->dlssMvTwinH = 0;
 }
 
+// The right eye's generated frame, from the siblings of everything DLSS-G was given. An output without one is left out of
+// the call, or it would overwrite the left eye's; an input without one (the UI) is the same in both eyes.
+template <int R>
+static void EvaluateRightFrame(DeviceData* d, UINT64 cb, void* rightHandle, UINT64 params, UINT64 callback)
+{
+    auto* p = (NgxParameter*)params;
+    NgxResourceVK right[kFgKeyCount];
+    void* left[kFgKeyCount] = {};
+    unsigned given = 0, doubled = 0;   // a bit per slot
+    {
+        std::lock_guard<std::shared_mutex> g(d->lock);
+        for (int i = 0; i < kFgKeyCount; ++i)
+        {
+            if (p->Get(kFgKeys[i], &left[i]) != 0x1 || !left[i]) { left[i] = nullptr; continue; }
+            given |= 1u << i;
+            right[i] = *(const NgxResourceVK*)left[i];
+            auto& img = right[i].u.img;
+            if (right[i].type == 0 && ImageIsStereo(d, img.image, &img.image) && ViewSibling(d, img.view, &img.view)) doubled |= 1u << i;
+        }
+    }
+    UINT64 rr = 0;
+    if (doubled & 1)
+    {
+        for (int i = 0; i < kFgKeyCount; ++i)
+            if (doubled >> i & 1) p->Set(kFgKeys[i], (void*)&right[i]);
+            else if (left[i] && i < 3) p->Set(kFgKeys[i], (void*)nullptr);
+        rr = s_route[R].evaluate(cb, (UINT64)rightHandle, params, callback, 0, 0, 0, 0);
+        for (int i = 0; i < kFgKeyCount; ++i) if (left[i]) p->Set(kFgKeys[i], left[i]);
+    }
+    static std::atomic<unsigned> s_n{ 0 };
+    const unsigned n = ++s_n;
+    if (n <= 3 || n % 2000 == 0 || (rr != 0x1 && n < 20))
+        Log("NGX VK right generated frame #%u -> 0x%08X (slots given 0x%X, with a sibling 0x%X)\n", n, (unsigned)rr, given, doubled);
+}
+
 template <int R>
 static UINT64 Hooked_Evaluate(UINT64 a0, UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4, UINT64 a5, UINT64 a6, UINT64 a7)
 {
     if (t_ngxNest) return s_route[R].evaluate(a0, a1, a2, a3, a4, a5, a6, a7);
     NgxScope scope;
     const int fid = FeatureIdFor((void*)a1);
-    if (fid >= 0 && fid != 1)
-        return s_route[R].evaluate(a0, a1, a2, a3, a4, a5, a6, a7);
-
     const UINT64 r = s_route[R].evaluate(a0, a1, a2, a3, a4, a5, a6, a7);
     void* rightHandle = RightHandleFor((void*)a1);
     if (!rightHandle || r != 0x1) return r;
     DeviceData* d = FindDevice((const void*)a0);
     if (!d || !d->stereoEnabled) return r;
+    if (fid == 11) { EvaluateRightFrame<R>(d, a0, rightHandle, a2, a3); return r; }
 
     // Re-aim every param that has a sibling; the Output must have one or the
     // right evaluate would stomp the left eye's upscale.
@@ -414,15 +454,15 @@ static UINT64 Hooked_Evaluate(UINT64 a0, UINT64 a1, UINT64 a2, UINT64 a3, UINT64
             auto* res = (NgxResourceVK*)v;
             if (res->type != 0) continue;                      // image views only
 
-            // 0.4.5 MotionVectors per-eye twin: the mono sibling has the left's
-            // MVs. Replace with a shifted copy so the right-eye temporal
-            // reconstruction reads MVs at the right eye's pixel positions,
-            // not the left eye's. See RecordMvTwinCopy for the rationale.
-            if (i == 3 && Vk().VKStereoDLSSMvTwin && d->stereoEnabled)
+            // 0.4.5 MotionVectors per-eye twin, where the game's MV image is not doubled (RecordMvTwinCopy). A doubled one
+            // holds the vectors the right eye's own replay drew.
+            VkImage mvSibling = VK_NULL_HANDLE;
+            if (i == 3 && Vk().VKStereoDLSSMvTwin && d->stereoEnabled && !ImageIsStereo(d, res->u.img.image, &mvSibling))
             {
                 const uint32_t mvW = res->u.img.width;
                 const uint32_t mvH = res->u.img.height;
-                const int shiftPx = (int)(d->lastSep * (float)mvW * 0.5f);
+                // The right eye's picture sits lastSep * width / 2 to the right of the left's: its pixel X is the left's X - shift.
+                const int shiftPx = -(int)(d->lastSep * (float)mvW * 0.5f);
                 if (mvW && mvH && RecordMvTwinCopy(d, (VkCommandBuffer)a0, res->u.img.image,
                                                    res->u.img.format, mvW, mvH, shiftPx))
                 {
@@ -527,7 +567,7 @@ static DWORD WINAPI NgxWatchThread(void*)
 
 void InstallNgxWatcherVK()
 {
-    if (!Vk().VKStereoDLSS) return;
+    if (!Vk().VKStereoDLSS && !Vk().VKFrameGen) return;
     static volatile LONG s_once = 0;
     if (InterlockedCompareExchange(&s_once, 1, 0) != 0) return;
     HANDLE t = CreateThread(nullptr, 0, NgxWatchThread, nullptr, 0, nullptr);

@@ -188,6 +188,10 @@ void LogFrameStats(DeviceData* d)
             d->frames, d->statGameAllocs, d->statDedicatedAllocs, d->statGameAllocBytes / 1048576ull,
             mems, liveGame / 1048576ull, boundImages, mems, aliased, maxBinds,
             d->statSibAllocs, d->statSibAllocBytes / 1048576ull, sibs, sibBytes / 1048576ull);
+        unsigned long long used, limit, priv;
+        CommitMB(used, limit, priv);
+        Log("[commit %u] system %llu of %llu MB, this process %llu MB private | GPU memory: game %lld MB, layer %lld MB\n", d->frames,
+            used, limit, priv, d->perf.vramGame.load() / 1048576, d->perf.vramAdded.load() / 1048576);
     }
 
     ConstantsLogStats(d);

@@ -10,6 +10,7 @@
 #include "FamilyVK.h"
 #include "../S3DAPI/GlobalData.h"
 #include <MinHook.h>
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <stdlib.h>
@@ -48,12 +49,14 @@ const uint32_t kTagDepth = 0, kTagMotion = 1, kTagHudless = 2, kTagUi = 23, kTag
 const uint32_t kFgViewport = 0;         // KytyPS5's frame-gen.cpp: DLSS-G's viewport; DLSS super resolution has 1
 const size_t   kMvecScaleOffset = 360;  // sl::Constants 2.x: cameraViewToClip @32, jitter @352, mvecScale @360
 const size_t   kDlssgModeOffset = 32;   // sl::DLSSGOptions: mode @32, numFramesToGenerate @36
+const uint32_t kMarkerPresentStart = 4; // sl::PCLMarker::ePresentStart
 
 typedef int (*PFN_SetTag)(const void*, const SlViewport*, const SlResourceTag*, uint32_t, void*);
 typedef int (*PFN_SetConstants)(const void*, const void*, const SlViewport*);
 typedef int (*PFN_Evaluate)(uint32_t, const void*, const void**, uint32_t, void*);
 typedef int (*PFN_GetFeatureFunction)(uint32_t, const char*, void**);
 typedef int (*PFN_DlssgSetOptions)(const SlViewport*, const uint8_t*);
+typedef int (*PFN_PclSetMarker)(uint32_t, const void*);
 
 PFN_SetTag                 s_origTag = nullptr;
 PFN_SetConstants           s_origConstants = nullptr;
@@ -62,6 +65,7 @@ PFN_vkQueuePresentKHR      s_origPresent = nullptr;
 PFN_vkGetSwapchainImagesKHR s_getImages = nullptr;
 PFN_GetFeatureFunction     s_origGetFeature = nullptr;
 PFN_DlssgSetOptions        s_origDlssgOptions = nullptr;
+PFN_PclSetMarker           s_origPclMarker = nullptr;
 
 bool s_on = false;              // DLSS-G asked for, Streamline loaded, hooks in
 bool s_streamline = false;      // Streamline loaded at all: DLSS alone too
@@ -71,8 +75,23 @@ std::atomic<uint32_t> s_fgViewport{ kFgViewport };   // the viewport the game's 
 // One squeezed input per frame in flight: DLSS-G reads them on its own thread after the present returns.
 const uint32_t kSlots = 6;
 struct SbsImage { VkImage image = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
-struct SbsSet { VkFormat format = VK_FORMAT_UNDEFINED; uint32_t w = 0, h = 0; SbsImage slot[kSlots]; };
+struct SbsSet { VkFormat format = VK_FORMAT_UNDEFINED; uint32_t w = 0, h = 0; SbsImage slot[kSlots]; uint32_t used = 0; };
+// A set per size: dynamic resolution can change it every frame. A set leaving the cache is destroyed only once no
+// present Streamline still holds can name it.
+const size_t   kSizes = 3;
+const uint32_t kRetireAfter = 64;   // presents
 struct Tagged { VkImage left = VK_NULL_HANDLE; VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED; VkImage out = VK_NULL_HANDLE; VkFormat format = VK_FORMAT_UNDEFINED; uint32_t w = 0, h = 0; };
+
+// The inputs of one frame, by its number: a game may tag the next frame on another thread while this one is composed,
+// so each present takes its own.
+const uint64_t kNoFrame = ~0ull;
+struct FgInputs { uint64_t frame = kNoFrame; uint32_t slot = 0; Tagged in[2]; };
+std::mutex s_tagLock;                           // FgState::pending, region, sets
+std::atomic<uint64_t> s_presentFrame{ kNoFrame };     // the frame of the PresentStart marker before a present
+
+// sl::FrameToken's one virtual, operator uint32_t. The object itself is no identity: Streamline has six, reused in turn,
+// and hands out another for the same frame when a second thread asked for a different one in between.
+uint64_t FrameOf(const void* token) { return token ? (**(uint32_t(***)(const void*))token)(token) : kNoFrame; }
 
 struct FgFrame { VkCommandBuffer cb = VK_NULL_HANDLE; VkFence fence = VK_NULL_HANDLE; VkSemaphore done = VK_NULL_HANDLE; };
 
@@ -80,10 +99,11 @@ struct FgState
 {
     DeviceData* d = nullptr;
     DWORD presentThread = 0;
-    SbsSet sets[2];              // depth, motion
-    Tagged tagged[2];
-    uint32_t slot = 0;
-    SlResource resources[2];     // what the swapped tags point at, for the call
+    std::vector<SbsSet> sets[2]; // depth, motion: one per size
+    std::vector<std::pair<SbsSet, uint32_t>> retired;   // with the frame count it left at
+    std::vector<FgInputs> pending;      // tagged, not presented yet, oldest first
+    uint32_t slot = 0;                  // tagged frames so far
+    bool byFrame = false;               // a present's marker named a tagged frame
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     std::vector<VkImage> fake;
     VkImage scratch = VK_NULL_HANDLE;
@@ -96,7 +116,7 @@ struct FgState
     uint32_t frameIndex = 0;
     VkRect2D region = {};        // the game's picture in the swapchain image: the backbuffer tag's, else all of it
     bool regionTagged = false;
-    uint64_t composed = 0, tagsSwapped = 0, noSibling = 0;
+    uint64_t composed = 0, tagsSwapped = 0, noSibling = 0, unmatched = 0;   // unmatched: presents whose frame was not tagged
 };
 FgState s_fg;
 
@@ -151,34 +171,47 @@ bool MakeImage(DeviceData* d, VkFormat format, uint32_t w, uint32_t h, VkImageUs
     return true;
 }
 
-// The slot's squeezed copy of a tagged input, made when its size or format first appears.
-const SbsImage* SqueezedInput(DeviceData* d, uint32_t which, VkFormat format, uint32_t w, uint32_t h)
+void DestroySet(DeviceData* d, SbsSet& set)
 {
-    SbsSet& set = s_fg.sets[which];
-    if (set.format != format || set.w != w || set.h != h)
+    for (SbsImage& s : set.slot)
     {
-        if (set.format != VK_FORMAT_UNDEFINED) d->DeviceWaitIdle(d->device);
-        for (SbsImage& s : set.slot)
-        {
-            if (s.view) d->DestroyImageView(d->device, s.view, nullptr);
-            if (s.image) d->DestroyImage(d->device, s.image, nullptr);
-            if (s.mem) d->FreeMemory(d->device, s.mem, nullptr);
-            s = SbsImage();
-        }
-        set.format = format; set.w = w; set.h = h;
-        for (SbsImage& s : set.slot)
-        {
-            if (!MakeImage(d, format, w, h, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &s.image, &s.mem)) return nullptr;
-            VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-            vi.image = s.image;
-            vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-            vi.format = format;
-            vi.subresourceRange = { BlitAspect(format), 0, 1, 0, 1 };
-            if (d->CreateImageView(d->device, &vi, nullptr, &s.view) != VK_SUCCESS) return nullptr;
-        }
-        Log("[fg] squeezed %s: %ux%u fmt=%d x%u\n", which ? "motion" : "depth", w, h, (int)format, kSlots);
+        if (s.view) d->DestroyImageView(d->device, s.view, nullptr);
+        if (s.image) d->DestroyImage(d->device, s.image, nullptr);
+        if (s.mem) d->FreeMemory(d->device, s.mem, nullptr);
+        s = SbsImage();
     }
-    return &set.slot[s_fg.slot % kSlots];
+}
+
+// The slot's squeezed copy of a tagged input, from the set of its size and format (made when that first appears).
+const SbsImage* SqueezedInput(DeviceData* d, uint32_t which, VkFormat format, uint32_t w, uint32_t h, uint32_t slot)
+{
+    for (size_t k = 0; k < s_fg.retired.size(); )
+        if (s_fg.slot - s_fg.retired[k].second > kRetireAfter) { DestroySet(d, s_fg.retired[k].first); s_fg.retired.erase(s_fg.retired.begin() + k); }
+        else ++k;
+    std::vector<SbsSet>& sets = s_fg.sets[which];
+    for (SbsSet& set : sets)
+        if (set.format == format && set.w == w && set.h == h) { set.used = slot; return &set.slot[slot % kSlots]; }
+    if (sets.size() >= kSizes)
+    {
+        auto lru = std::min_element(sets.begin(), sets.end(), [](const SbsSet& a, const SbsSet& b) { return a.used < b.used; });
+        s_fg.retired.push_back({ *lru, s_fg.slot });
+        sets.erase(lru);
+    }
+    SbsSet set;
+    set.format = format; set.w = w; set.h = h; set.used = slot;
+    for (SbsImage& s : set.slot)
+    {
+        VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+        bool ok = MakeImage(d, format, w, h, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &s.image, &s.mem);
+        vi.image = s.image;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = format;
+        vi.subresourceRange = { BlitAspect(format), 0, 1, 0, 1 };
+        if (!ok || d->CreateImageView(d->device, &vi, nullptr, &s.view) != VK_SUCCESS) { DestroySet(d, set); return nullptr; }
+    }
+    sets.push_back(set);
+    Log("[fg] squeezed %s: %ux%u fmt=%d x%u (%zu size(s) cached)\n", which ? "motion" : "depth", w, h, (int)format, kSlots, sets.size());
+    return &sets.back().slot[slot % kSlots];
 }
 
 // Vectors in UV units cross half the image's width in a squeezed view. Only DLSS-G's: DLSS has its own viewport.
@@ -199,6 +232,18 @@ int Hooked_slSetTagForFrame(const void* frame, const SlViewport* viewport, const
     if (!s_on || !d || !viewport || viewport->value != s_fgViewport || !tags || count > 8) return s_origTag(frame, viewport, tags, count, cb);
     SlResourceTag local[8];
     memcpy(local, tags, sizeof(SlResourceTag) * count);
+    SlResource resources[2];     // what the swapped tags point at, for the call
+    const uint64_t number = FrameOf(frame);
+    std::unique_lock<std::mutex> tl(s_tagLock);
+    auto f = std::find_if(s_fg.pending.begin(), s_fg.pending.end(), [&](const FgInputs& p) { return p.frame == number; });
+    if (f == s_fg.pending.end())
+    {
+        if (s_fg.pending.size() >= kSlots) s_fg.pending.erase(s_fg.pending.begin());   // tagged, never presented
+        FgInputs n;
+        n.frame = number; n.slot = s_fg.slot++;
+        s_fg.pending.push_back(n);
+        f = s_fg.pending.end() - 1;
+    }
     for (uint32_t i = 0; i < count; ++i)
     {
         SlResourceTag& t = local[i];
@@ -211,26 +256,27 @@ int Hooked_slSetTagForFrame(const void* frame, const SlViewport* viewport, const
         if (t.type == kTagHudless || t.type == kTagUi) t.resource = nullptr;
         if (t.type != kTagDepth && t.type != kTagMotion) continue;
         const uint32_t which = t.type == kTagMotion ? 1 : 0;
-        s_fg.tagged[which] = Tagged();
+        Tagged& tagged = f->in[which];
+        tagged = Tagged();
         if (!t.resource || !t.resource->native) continue;
         const VkFormat format = (VkFormat)t.resource->nativeFormat;
-        const SbsImage* out = SqueezedInput(d, which, format, t.resource->width, t.resource->height);
+        const SbsImage* out = SqueezedInput(d, which, format, t.resource->width, t.resource->height, f->slot);
         if (!out) continue;
-        Tagged& tagged = s_fg.tagged[which];
         tagged.left = (VkImage)t.resource->native;
         tagged.layout = (VkImageLayout)t.resource->state;
         tagged.out = out->image;
         tagged.format = format;
         tagged.w = t.resource->width;
         tagged.h = t.resource->height;
-        s_fg.resources[which] = *t.resource;
-        s_fg.resources[which].native = out->image;
-        s_fg.resources[which].view = out->view;
-        s_fg.resources[which].state = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        s_fg.resources[which].usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-        t.resource = &s_fg.resources[which];
+        resources[which] = *t.resource;
+        resources[which].native = out->image;
+        resources[which].view = out->view;
+        resources[which].state = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        resources[which].usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        t.resource = &resources[which];
         ++s_fg.tagsSwapped;
     }
+    tl.unlock();
     return s_origTag(frame, viewport, local, count, cb);
 }
 
@@ -276,7 +322,7 @@ bool EnsureFrames(DeviceData* d, VkQueue queue)
 }
 
 // The fake image the emulator just finished, as two squeezed views; its tagged depth and motion likewise.
-bool Compose(DeviceData* d, VkQueue queue, const VkPresentInfoKHR* pi, VkSemaphore* outDone)
+bool Compose(DeviceData* d, VkQueue queue, const VkPresentInfoKHR* pi, const FgInputs& inputs, VkSemaphore* outDone)
 {
     if (pi->swapchainCount != 1 || !s_getImages) return false;
     const uint32_t idx = pi->pImageIndices[0];
@@ -312,9 +358,9 @@ bool Compose(DeviceData* d, VkQueue queue, const VkPresentInfoKHR* pi, VkSemapho
         format = it->second.ci.format;
         W = it->second.ci.extent.width;
         H = it->second.ci.extent.height;
-        auto dt = s_fg.tagged[0].left ? d->images.find(s_fg.tagged[0].left) : d->images.end();
+        auto dt = inputs.in[0].left ? d->images.find(inputs.in[0].left) : d->images.end();
         if (dt != d->images.end()) depthR = dt->second.sibling;
-        auto mt = s_fg.tagged[1].left ? d->images.find(s_fg.tagged[1].left) : d->images.end();
+        auto mt = inputs.in[1].left ? d->images.find(inputs.in[1].left) : d->images.end();
         if (mt != d->images.end()) motionR = mt->second.sibling;
     }
     if (!EnsureFrames(d, queue)) return false;
@@ -339,8 +385,8 @@ bool Compose(DeviceData* d, VkQueue queue, const VkPresentInfoKHR* pi, VkSemapho
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     d->BeginCommandBuffer(f.cb, &bi);
 
-    VkRect2D r = { { 0, 0 }, { W, H } };
-    if (s_fg.regionTagged && (uint32_t)s_fg.region.offset.x + s_fg.region.extent.width <= W && (uint32_t)s_fg.region.offset.y + s_fg.region.extent.height <= H) r = s_fg.region;
+    VkRect2D r;
+    FgRegion(W, H, &r);
     VkImageMemoryBarrier pre[3] = {
         Barrier(img, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT),
         Barrier(sib, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT),
@@ -383,7 +429,7 @@ bool Compose(DeviceData* d, VkQueue queue, const VkPresentInfoKHR* pi, VkSemapho
     const VkImage inputR[2] = { depthR, motionR };
     for (uint32_t i = 0; i < 2; ++i)
     {
-        const Tagged& t = s_fg.tagged[i];
+        const Tagged& t = inputs.in[i];
         if (!t.left || !t.out) continue;
         const VkImage rightIn = inputR[i] ? inputR[i] : t.left;
         std::vector<VkImageMemoryBarrier> in;
@@ -429,20 +475,29 @@ VKAPI_ATTR VkResult VKAPI_CALL Hooked_QueuePresentKHR(VkQueue queue, const VkPre
     DeviceData* d = s_fg.d;
     if (!s_on || !d || !d->stereoEnabled || !pi) return s_origPresent(queue, pi);
     s_fg.presentThread = GetCurrentThreadId();
+    // This present's own inputs, by its marker's frame; the last tagged until one has matched (a game without markers).
+    FgInputs inputs;
+    {
+        std::lock_guard<std::mutex> tl(s_tagLock);
+        const uint64_t number = s_presentFrame.exchange(kNoFrame);
+        std::vector<FgInputs>& p = s_fg.pending;
+        auto f = std::find_if(p.begin(), p.end(), [&](const FgInputs& i) { return i.frame == number; });
+        if (f != p.end() && !s_fg.byFrame) { s_fg.byFrame = true; Log("[fg] each present takes the inputs tagged for its own frame number\n"); }
+        if (!s_fg.byFrame && !p.empty()) f = p.end() - 1;
+        if (f != p.end()) { inputs = *f; p.erase(p.begin(), f + 1); }
+        else ++s_fg.unmatched;
+    }
     VkPresentInfoKHR info = *pi;
     VkSemaphore done = VK_NULL_HANDLE;
-    if (Compose(d, queue, pi, &done))
+    if (Compose(d, queue, pi, inputs, &done))
     {
         info.waitSemaphoreCount = 1;
         info.pWaitSemaphores = &done;
         const uint64_t n = ++s_fg.composed;
         if (n <= 3 || n % 3600 == 0)
-            Log("[fg] composed %llu frames, tagged inputs swapped %llu; right inputs depth=%d motion=%d\n", (unsigned long long)n, (unsigned long long)s_fg.tagsSwapped,
-                (int)(s_fg.tagged[0].left != VK_NULL_HANDLE), (int)(s_fg.tagged[1].left != VK_NULL_HANDLE));
+            Log("[fg] composed %llu frames, tagged inputs swapped %llu, presents of untagged frames %llu; right inputs depth=%d motion=%d\n", (unsigned long long)n,
+                (unsigned long long)s_fg.tagsSwapped, (unsigned long long)s_fg.unmatched, (int)(inputs.in[0].left != VK_NULL_HANDLE), (int)(inputs.in[1].left != VK_NULL_HANDLE));
     }
-    ++s_fg.slot;
-    s_fg.tagged[0] = Tagged();
-    s_fg.tagged[1] = Tagged();
     return s_origPresent(queue, &info);
 }
 
@@ -472,7 +527,14 @@ int Hooked_DlssgSetOptions(const SlViewport* viewport, const uint8_t* options)
     return s_origDlssgOptions(viewport, options);
 }
 
-// DLSS-G's own functions come from slGetFeatureFunction, not from exports: the options setter is wrapped there.
+int Hooked_PclSetMarker(uint32_t marker, const void* frame)
+{
+    if (marker == kMarkerPresentStart) s_presentFrame = FrameOf(frame);
+    return s_origPclMarker(marker, frame);
+}
+
+// DLSS-G's own functions come from slGetFeatureFunction, not from exports: the options setter is wrapped there, and the
+// latency markers, which name the frame each present belongs to.
 int Hooked_slGetFeatureFunction(uint32_t feature, const char* name, void** fn)
 {
     const int r = s_origGetFeature(feature, name, fn);
@@ -480,6 +542,11 @@ int Hooked_slGetFeatureFunction(uint32_t feature, const char* name, void** fn)
     {
         s_origDlssgOptions = (PFN_DlssgSetOptions)*fn;
         *fn = (void*)&Hooked_DlssgSetOptions;
+    }
+    if (r == 0 && fn && *fn && name && !strcmp(name, "slPCLSetMarker") && *fn != (void*)&Hooked_PclSetMarker)
+    {
+        s_origPclMarker = (PFN_PclSetMarker)*fn;
+        *fn = (void*)&Hooked_PclSetMarker;
     }
     return r;
 }
@@ -522,13 +589,9 @@ void FgDestroy(DeviceData* d)
 {
     if (!s_fg.d || s_fg.d != d) return;
     s_on = false;
-    for (SbsSet& set : s_fg.sets)
-        for (SbsImage& s : set.slot)
-        {
-            if (s.view) d->DestroyImageView(d->device, s.view, nullptr);
-            if (s.image) d->DestroyImage(d->device, s.image, nullptr);
-            if (s.mem) d->FreeMemory(d->device, s.mem, nullptr);
-        }
+    for (std::vector<SbsSet>& sets : s_fg.sets)
+        for (SbsSet& set : sets) DestroySet(d, set);
+    for (auto& r : s_fg.retired) DestroySet(d, r.first);
     if (s_fg.scratch) d->DestroyImage(d->device, s_fg.scratch, nullptr);
     if (s_fg.scratchMem) d->FreeMemory(d->device, s_fg.scratchMem, nullptr);
     for (FgFrame& f : s_fg.frames)
@@ -552,6 +615,7 @@ unsigned FgPresentsPerFrame() { return s_on ? s_generated + 1 : 1; }
 void FgRegion(uint32_t w, uint32_t h, VkRect2D* r)
 {
     *r = { { 0, 0 }, { w, h } };
+    std::lock_guard<std::mutex> tl(s_tagLock);
     if (s_fg.regionTagged && (uint32_t)s_fg.region.offset.x + s_fg.region.extent.width <= w && (uint32_t)s_fg.region.offset.y + s_fg.region.extent.height <= h) *r = s_fg.region;
 }
 

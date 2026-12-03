@@ -61,7 +61,9 @@ bool ReadsScreenAtClipVarying(const uint32_t* code, size_t words)
         i += n;
     }
     std::unordered_map<uint32_t, size_t> def;
-    std::unordered_map<uint32_t, uint32_t> loc, varClass, uconst;
+    std::unordered_map<uint32_t, uint32_t> loc, varClass, uconst, varPtr, ptrPointee;
+    std::unordered_set<uint32_t> structs;
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> memberLoc;   // (block struct, member) -> its own Location
     bool fragment = false;
     for (size_t k = 0; k < ins.size(); ++k)
     {
@@ -71,12 +73,16 @@ bool ReadsScreenAtClipVarying(const uint32_t* code, size_t words)
         if (hasRes) def[hasType ? i[2] : i[1]] = k;
         if (ins[k].op == spv::Op::OpEntryPoint && i[1] == (uint32_t)spv::ExecutionModel::Fragment) fragment = true;
         if (ins[k].op == spv::Op::OpDecorate && ins[k].n >= 4 && i[2] == (uint32_t)spv::Decoration::Location) loc[i[1]] = i[3];
-        if (ins[k].op == spv::Op::OpVariable) varClass[i[2]] = i[3];
+        if (ins[k].op == spv::Op::OpMemberDecorate && ins[k].n >= 5 && i[3] == (uint32_t)spv::Decoration::Location) memberLoc[{ i[1], i[2] }] = i[4];
+        if (ins[k].op == spv::Op::OpVariable) { varClass[i[2]] = i[3]; varPtr[i[2]] = i[1]; }
+        if (ins[k].op == spv::Op::OpTypePointer) ptrPointee[i[1]] = i[3];
+        if (ins[k].op == spv::Op::OpTypeStruct) structs.insert(i[1]);
         if (ins[k].op == spv::Op::OpConstant && ins[k].n == 4) uconst[i[2]] = i[3];
     }
     if (!fragment) return false;
-    // Per value: the (location, component) inputs it derives from, and how many buffer loads feed it.
-    struct Anc { std::set<uint32_t> lc; unsigned loads = 0; bool done = false; };
+    // Per value: the (location, component) inputs it derives from, and how many buffer loads feed it; `whole`: one
+    // whole input-block member, so an extract or swizzle of it names its components.
+    struct Anc { std::set<uint32_t> lc; unsigned loads = 0; bool done = false; bool whole = false; };
     std::unordered_map<uint32_t, Anc> memo;
     std::function<const Anc&(uint32_t, int)> anc = [&](uint32_t id, int depth) -> const Anc&
     {
@@ -99,11 +105,33 @@ bool ReadsScreenAtClipVarying(const uint32_t* code, size_t words)
             const uint32_t base = (ac.op == spv::Op::OpAccessChain || ac.op == spv::Op::OpInBoundsAccessChain) ? p[3] : i[3];
             auto vc = varClass.find(base);
             if (vc == varClass.end()) break;
-            if (vc->second == (uint32_t)spv::StorageClass::Input)
+            auto vp = varPtr.find(base);
+            const uint32_t pointee = vp != varPtr.end() && ptrPointee.count(vp->second) ? ptrPointee[vp->second] : 0;
+            const bool chain = ac.op == spv::Op::OpAccessChain || ac.op == spv::Op::OpInBoundsAccessChain;
+            if (vc->second == (uint32_t)spv::StorageClass::Input && structs.count(pointee) && chain && ac.n >= 5)
+            {
+                // An input block's member: its own location (decorated, else the block's plus its index), then the
+                // component, or all four when the member is loaded whole.
+                auto l = loc.find(base);
+                auto mem = uconst.find(p[4]);
+                if (mem == uconst.end()) break;
+                auto ml = memberLoc.find({ pointee, mem->second });
+                if (ml == memberLoc.end() && l == loc.end()) break;
+                const uint32_t L = ml != memberLoc.end() ? ml->second : l->second + mem->second;
+                if (ac.n >= 6)
+                {
+                    auto c = uconst.find(p[5]);
+                    if (c != uconst.end() && c->second < 4) r.lc.insert(L * 4 + c->second);
+                }
+                else { for (uint32_t c = 0; c < 4; ++c) r.lc.insert(L * 4 + c); r.whole = true; }
+            }
+            else if (vc->second == (uint32_t)spv::StorageClass::Input)
             {
                 auto l = loc.find(base);
                 auto c = ac.op == spv::Op::OpAccessChain && ac.n >= 5 ? uconst.find(p[ac.n - 1]) : uconst.end();
                 if (l != loc.end() && c != uconst.end() && c->second < 4) r.lc.insert(l->second * 4 + c->second);
+                // The whole vector loaded, then extracted (Kyty): all four components, the extract names one.
+                else if (l != loc.end() && !chain) { for (uint32_t k = 0; k < 4; ++k) r.lc.insert(l->second * 4 + k); r.whole = true; }
             }
             else if (vc->second == (uint32_t)spv::StorageClass::StorageBuffer || vc->second == (uint32_t)spv::StorageClass::Uniform ||
                      vc->second == (uint32_t)spv::StorageClass::PushConstant)
@@ -111,12 +139,30 @@ bool ReadsScreenAtClipVarying(const uint32_t* code, size_t words)
             break;
         }
         case spv::Op::OpCompositeExtract: case spv::Op::OpBitcast: case spv::Op::OpCopyObject: case spv::Op::OpFNegate:
-        { const Anc& s = anc(i[3], depth + 1); r.lc = s.lc; r.loads = s.loads; break; }
+        {
+            const Anc& s = anc(i[3], depth + 1);
+            if (ins[it->second].op == spv::Op::OpCompositeExtract && s.whole && n == 5 && i[4] < 4 && !s.lc.empty())
+                r.lc.insert(*s.lc.begin() / 4 * 4 + i[4]);
+            else r.lc = s.lc;
+            r.loads = s.loads;
+            break;
+        }
         case spv::Op::OpExtInst:
             for (uint16_t k = 5; k < n; ++k) { const Anc& s = anc(i[k], depth + 1); r.lc.insert(s.lc.begin(), s.lc.end()); r.loads += s.loads; }
             break;
+        case spv::Op::OpVectorShuffle:
+            if (i[3] == i[4] && anc(i[3], depth + 1).whole)
+            {
+                const Anc& s = anc(i[3], depth + 1);
+                const uint32_t base = s.lc.empty() ? 0 : *s.lc.begin() / 4 * 4;
+                for (uint16_t k = 5; k < n && !s.lc.empty(); ++k) if (i[k] < 4) r.lc.insert(base + i[k]);
+                r.loads = s.loads;
+                break;
+            }
+            for (uint16_t k = 3; k < n; ++k) { const Anc& s = anc(i[k], depth + 1); r.lc.insert(s.lc.begin(), s.lc.end()); r.loads += s.loads; }
+            break;
         case spv::Op::OpFAdd: case spv::Op::OpFSub: case spv::Op::OpFMul: case spv::Op::OpFDiv: case spv::Op::OpSelect:
-        case spv::Op::OpCompositeConstruct: case spv::Op::OpVectorShuffle: case spv::Op::OpVectorTimesScalar: case spv::Op::OpDot:
+        case spv::Op::OpCompositeConstruct: case spv::Op::OpVectorTimesScalar: case spv::Op::OpDot:
             for (uint16_t k = 3; k < n; ++k) { const Anc& s = anc(i[k], depth + 1); r.lc.insert(s.lc.begin(), s.lc.end()); r.loads += s.loads; }
             break;
         default: break;

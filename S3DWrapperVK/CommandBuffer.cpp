@@ -180,6 +180,7 @@ struct CmdState
     VkPipelineLayout compLayout = VK_NULL_HANDLE;
     bool             compRemap = false;          // bound compute pipeline reads set 8 (VKComputeRemap)
     uint32_t         compCrc = 0;                // bound compute pipeline's module
+    bool             vpFar = false;              // replay: the viewport's depth range collapses onto 1 (a sky drawn small)
     bool             foreign = false;            // allocated by Streamline or NGX: their work runs once
     bool             portalWide = false;   // portalScissor, replay: the right eye's scissor is RsxPortalScissor's
     // The last doubled image copied into a buffer: if the next copy out of that buffer lands in a doubled image,
@@ -622,6 +623,15 @@ static void RsxPortalScissor(DeviceData* d, CmdState* s, VkCommandBuffer cb, uin
     s->portalWide = true;
 }
 
+// Replay: viewport 0's depth range collapsed onto 1 pins its draws to the far plane (a sky dome near the camera).
+static void NoteViewport(CmdState* s, const void* p, uint32_t n)
+{
+    if (n < sizeof(VkViewport)) return;
+    VkViewport v;
+    memcpy(&v, p, sizeof(v));
+    s->vpFar = v.minDepth == 1.f && v.maxDepth == 1.f;
+}
+
 // Bound lazily before each draw: set 8 is re-bound whenever the layout it was bound with is not the one about to draw.
 static void EnsureEyeSet(DeviceData* d, CmdState* s, bool fullScreen = false, bool neverClaimed = false)
 {
@@ -649,6 +659,8 @@ static void EnsureEyeSet(DeviceData* d, CmdState* s, bool fullScreen = false, bo
     // Pinned right-eye draws keep sep 0 but the eye offset: full-screen lighting reconstructs too (FsPatch.cpp).
     VkDescriptorSet want = !s->replaying ? d->stereoSetLeft
                          : (!fullScreen && !served && s->passAspectOk) ? d->stereoSetRight : d->stereoSetRightNoShift;
+    // A draw whose depth is pinned to the far plane is at infinity whatever its w: the far-field shift, conv 0.
+    if (want == d->stereoSetRight && s->vpFar && d->stereoSetRightFar) want = d->stereoSetRightFar;
     if (Traits().rsxPositionTwins && s->replaying) want = StereoSetForWidth(d, want, s->gfx.viewports.empty() ? s->passW : (uint32_t)s->gfx.viewports[0].width);
     else if (Traits().widthSets && s->replaying)
     {
@@ -836,6 +848,7 @@ static void IssuePushes(DeviceData* d, VkCommandBuffer cb, VkPipelineBindPoint b
         else
         {
             bufs[i].assign((const VkDescriptorBufferInfo*)data, (const VkDescriptorBufferInfo*)data + r.count);
+            if (right && bp == VK_PIPELINE_BIND_POINT_COMPUTE) for (auto& b : bufs[i]) TripTwin(d, b);
             if (right && Vk().VKBufferTwins && !t_leftBuffers)
             {
                 std::shared_lock<std::shared_mutex> g(d->lock);
@@ -1929,10 +1942,14 @@ static bool BindComputeShadows(DeviceData* d, CmdState* s, bool shadows, bool fo
         // A dispatch is doubled only when it touches a doubled image, and not when it writes a storage buffer with
         // no sibling (shared state, which a replay would step twice); read-only bindings never block.
         const std::vector<uint64_t>* writes = nullptr;
+        // A pass that counts in buffers and has no storage image (GPU culling, with another shader's still bound) counts
+        // everything twice in a right run, unless the right set holds a copy of a range it writes.
+        bool own = true;
         if (!force)
         {
             auto pit = d->pipelines.find(s->compPipeline);
             if (pit != d->pipelines.end() && !pit->second.storageWrites.empty()) writes = &pit->second.storageWrites;
+            own = pit == d->pipelines.end() || !pit->second.countsOnly || pit->second.remapCS || Vk().VKBufferTwins;
         }
         bool images = force;
         for (uint32_t i = 0; i < gameSets && i < 32; ++i)
@@ -1955,7 +1972,7 @@ static bool BindComputeShadows(DeviceData* d, CmdState* s, bool shadows, bool fo
                         if (bit == d->buffers.end() || !bit->second.sibling)
                         {
                             // Request one, so later frames admit this dispatch.
-                            if (bit != d->buffers.end())
+                            if (own && bit != d->buffers.end())
                             {
                                 bool queued = false;
                                 for (VkBuffer q : d->pendingBufferSiblings) if (q == u.buffer) { queued = true; break; }
@@ -1963,11 +1980,12 @@ static bool BindComputeShadows(DeviceData* d, CmdState* s, bool shadows, bool fo
                             }
                             return false;
                         }
+                        if (u.shadowBuffer) own = true;
                     }
             }
             if (!s->compPushes[i].empty() && s->compPushLayout[i] == s->compLayout && PushesHaveStereo(d, s->compPushes[i], true)) images = true;
         }
-        if (!images) return false;
+        if (!images || !own) return false;
         for (uint32_t i = 0; i < gameSets && i < 32; ++i)
         {
             const SetBind& b = s->compSets[i];
@@ -2119,6 +2137,126 @@ static void TilePop(DeviceData* d, CmdState* s)
 // The host pushes before every dispatch that has a block; one that pushed nothing must not take the last one's.
 struct TilePcDone { CmdState* s; ~TilePcDone() { s->compPcSize = 0; } };
 
+// <VKKyty><ChainWriter>: the storage buffer ranges the bound compute pipeline binds, pushed or in sets; written ones flagged.
+static void ChainBinds(DeviceData* d, CmdState* s, std::vector<ChainBind>& out)
+{
+    out.clear();
+    if (!d->tiles || !s->compLayout) return;
+    std::shared_lock<std::shared_mutex> g(d->lock);
+    auto pit = d->pipelines.find(s->compPipeline);
+    const std::vector<uint64_t>* writes = pit != d->pipelines.end() ? &pit->second.storageWrites : nullptr;
+    auto add = [&](uint32_t set, uint32_t binding, const VkDescriptorBufferInfo& bi)
+    {
+        const VkBufferUsageFlags xfer = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        auto bit = d->buffers.find(bi.buffer);
+        if (bit == d->buffers.end() || bi.offset >= bit->second.size || (bit->second.usage & xfer) != xfer) return;
+        const VkDeviceSize size = bit->second.size;
+        const VkDeviceSize n = (bi.range == VK_WHOLE_SIZE || bi.offset + bi.range > size) ? size - bi.offset : bi.range;
+        bool written = false;
+        if (writes) for (uint64_t w : *writes) written = written || w == (((uint64_t)set << 32) | binding);
+        out.push_back({ bi.buffer, bi.offset, n, written, bi.offset == 0 && bi.range == VK_WHOLE_SIZE });
+    };
+    for (uint32_t i = 0; i < 32; ++i)
+    {
+        if (!s->compPushes[i].empty() && s->compPushLayout[i] == s->compLayout)
+        {
+            const std::vector<uint8_t>& blob = s->compPushes[i];
+            uint32_t count = 0;
+            if (blob.size() >= 4) memcpy(&count, blob.data(), 4);
+            for (uint32_t k = 0; k < count && 4 + (k + 1) * sizeof(PushRecord) <= blob.size(); ++k)
+            {
+                PushRecord r; memcpy(&r, blob.data() + 4 + k * sizeof(PushRecord), sizeof(r));
+                if (r.type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && r.type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) continue;
+                for (uint32_t e = 0; e < r.count; ++e)
+                {
+                    VkDescriptorBufferInfo bi; memcpy(&bi, blob.data() + r.dataOff + e * sizeof(bi), sizeof(bi));
+                    add(i, r.binding, bi);
+                }
+            }
+        }
+        else if (s->compSets[i].set)
+            if (const DescriptorSetInfo* it = d->sets.Find(s->compSets[i].set))
+                for (const UboRef& u : it->ubos) if (!u.uniform) add(i, u.binding, { u.buffer, u.offset, u.range });
+    }
+}
+
+// The bound dispatch's storage buffers and images, when one pushed set is all it binds: the number of storage images, or
+// -1 for anything else. bytes: the last doubled one's mip.
+static int TripBinds(DeviceData* d, CmdState* s, std::vector<ChainBind>& bufs, VkDeviceSize* bytes)
+{
+    uint32_t gameSets = 0;
+    if (!s->compLayout || s->compPushes[0].size() < 4 || s->compPushLayout[0] != s->compLayout) return -1;
+    LayoutPatched(d, s, s->compLayout, &gameSets);
+    if (gameSets != 1) return -1;
+    int images = 0;
+    *bytes = 0;
+    {
+        std::shared_lock<std::shared_mutex> g(d->lock);
+        const std::vector<uint8_t>& blob = s->compPushes[0];
+        uint32_t count; memcpy(&count, blob.data(), 4);
+        for (uint32_t k = 0; k < count && 4 + (k + 1) * sizeof(PushRecord) <= blob.size(); ++k)
+        {
+            PushRecord r; memcpy(&r, blob.data() + 4 + k * sizeof(PushRecord), sizeof(r));
+            if (r.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE || r.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) return -1;
+            if (r.type != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE || !r.dataLen) continue;
+            images += (int)r.count;
+            VkDescriptorImageInfo ii; memcpy(&ii, blob.data() + r.dataOff, sizeof(ii));
+            auto vit = d->views.find(ii.imageView);
+            auto iit = vit != d->views.end() ? d->images.find(vit->second.image) : d->images.end();
+            if (iit == d->images.end() || !iit->second.sibling) continue;
+            const VkExtent3D& e = iit->second.ci.extent;
+            const uint32_t mip = vit->second.range.baseMipLevel;
+            *bytes = (VkDeviceSize)(std::max)(1u, e.width >> mip) * (std::max)(1u, e.height >> mip) * TripTexelBytes(iit->second.ci.format);
+        }
+    }
+    ChainBinds(d, s, bufs);
+    return images;
+}
+
+// An image's trip through the game's memory (Kyty): one whole doubled image into one range begins it, an image-less copy
+// of that range moves it on. The right's bytes go to a copy of the range (TripKeep), which right runs read (IssuePushes).
+enum class Trip { None, Begins, Moves };
+static Trip TripStep(DeviceData* d, CmdState* s)
+{
+    std::vector<ChainBind> bufs;
+    VkDeviceSize bytes;
+    const int images = TripBinds(d, s, bufs, &bytes);
+    const ChainBind* to = nullptr;
+    if (images == 1 && bytes)
+    {
+        unsigned written = 0;
+        for (const ChainBind& b : bufs) if (b.written) { ++written; to = &b; }
+        if (written != 1 || to->size < bytes || to->size > bytes + bytes / 2) to = nullptr;
+    }
+    else if (!images)
+    {
+        // Source and target share one array binding, both flagged written: the source is the range written last.
+        const ChainBind* from = nullptr;
+        uint64_t newest = 0;
+        for (const ChainBind& b : bufs)
+        {
+            VkDescriptorBufferInfo bi = { b.buffer, b.offset, b.size };
+            const uint64_t order = TripTwin(d, bi);
+            if (order > newest && !bi.offset) { newest = order; from = &b; }
+        }
+        for (const ChainBind& b : bufs) if (from && &b != from && b.written && b.size == from->size) to = &b;
+    }
+    return !to || !TripKeep(d, to->buffer, to->offset, to->size) ? Trip::None : images ? Trip::Begins : Trip::Moves;
+}
+
+// Any other dispatch: a range it wrote for the left alone, or past a right copy's ends, no longer matches that copy.
+static void TripWrites(DeviceData* d, CmdState* s, bool right)
+{
+    if (!Traits().bufferTrips) return;
+    std::vector<ChainBind> bufs;
+    ChainBinds(d, s, bufs);
+    for (const ChainBind& b : bufs)
+    {
+        VkDescriptorBufferInfo bi = { b.buffer, b.offset, b.size };
+        if (b.written && !(right && TripTwin(d, bi))) TripForget(d, b.buffer, b.offset, b.size);
+    }
+}
+
 // The tile classifier writes no image, so only this runs it for the right eye, and only with a block to re-point;
 // its barrier orders the lists for the next step and the indirect args, as the game's name the left's memory only.
 static bool RightTileChain(DeviceData* d, CmdState* s, uint32_t x, uint32_t y, uint32_t z)
@@ -2142,6 +2280,25 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdDispatch(VkCommandBuffer cb, uint32_t 
 {
     DeviceData* d = FindDevice(cb); CmdState* s = State(d, cb);
     TilePcDone pcDone{ s };
+    // <ChainWriter>: the ranges it writes give the right's copies the game's bytes before the left run.
+    std::vector<ChainBind> chain;
+    std::vector<ChainSwap> swapped;
+    const bool writer = d->stereoEnabled && !s->inPass && !s->foreign && !t_foreignCalls && ChainWriter(d, s->compCrc);
+    if (writer) { ChainBinds(d, s, chain); ChainSeed(d, cb, chain); }
+    auto rightRun = [&]() -> bool
+    {
+        if (!BindComputeShadows(d, s, true)) return false;
+        BindRemapSet(d, s, true);
+        const bool tile = TilePush(d, s);
+        if (ChainOn(d)) ChainBinds(d, s, chain);
+        const bool swap = !chain.empty() && ChainSwapIn(d, cb, chain, VK_NULL_HANDLE, 0, false, swapped);
+        d->CmdDispatch(cb, x, y, z);
+        if (swap) ChainSwapOut(d, cb, swapped, false);
+        if (tile) TilePop(d, s);
+        BindComputeShadows(d, s, false);
+        ++d->statReplayDispatch;
+        return true;
+    };
     BindRemapSet(d, s, false);
     d->CmdDispatch(cb, x, y, z);
     if (Traits().tripKernels && s->tripBuffer)
@@ -2169,15 +2326,38 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdDispatch(VkCommandBuffer cb, uint32_t 
         });
         return;
     }
-    if (BindComputeShadows(d, s, true))
+    // A writer runs for the right eye whatever it binds, but only inside the swap: its writes land in the right's copies.
+    if (writer)
     {
+        const bool sets = BindComputeShadows(d, s, true, true);
         BindRemapSet(d, s, true);
-        const bool tile = TilePush(d, s);
+        if (ChainSwapIn(d, cb, chain, VK_NULL_HANDLE, 0, true, swapped))
+        {
+            d->CmdDispatch(cb, x, y, z);
+            ChainSwapOut(d, cb, swapped, true);
+            ++d->statReplayDispatch;
+        }
+        if (sets) BindComputeShadows(d, s, false, true);
+        return;
+    }
+    const Trip trip = Traits().bufferTrips ? TripStep(d, s) : Trip::None;
+    auto wait = [&]
+    {
+        const VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT };
+        if (trip != Trip::None) d->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    };
+    wait();   // the game's barriers name its own ranges, not the right's copies
+    bool ran = trip == Trip::Moves;
+    if (ran)
+    {
+        RepushCompute(d, s, true);
         d->CmdDispatch(cb, x, y, z);
-        if (tile) TilePop(d, s);
-        BindComputeShadows(d, s, false);
+        RepushCompute(d, s, false);
         ++d->statReplayDispatch;
     }
+    else ran = rightRun();
+    wait();
+    if (trip == Trip::None) TripWrites(d, s, ran);
 }
 
 static VKAPI_ATTR void VKAPI_CALL Hook_CmdDispatchIndirect(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off)
@@ -2211,14 +2391,22 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdDispatchIndirect(VkCommandBuffer cb, V
         });
         return;
     }
-    if (BindComputeShadows(d, s, true))
+    const bool right = BindComputeShadows(d, s, true);
+    TripWrites(d, s, right);
+    if (right)
     {
         BindRemapSet(d, s, true);
         const bool tile = TilePush(d, s);
         VkBuffer args = buf;
         VkDeviceSize argsOff = off;
         TileRightArgs(d, buf, off, &args, &argsOff);
+        // <ChainWriter>: lists and args a chain writer filled: the right's copies for this run (args read in place).
+        std::vector<ChainBind> chain;
+        std::vector<ChainSwap> swapped;
+        if (ChainOn(d)) ChainBinds(d, s, chain);
+        const bool swap = ChainOn(d) && ChainSwapIn(d, cb, chain, buf, off, false, swapped);
         d->CmdDispatchIndirect(cb, args, argsOff);
+        if (swap) ChainSwapOut(d, cb, swapped, false);
         if (tile) TilePop(d, s);
         BindComputeShadows(d, s, false);
         ++d->statReplayDispatch;
@@ -2233,6 +2421,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdUpdateBuffer(VkCommandBuffer cb, VkBuf
 {
     DeviceData* d = FindDevice(cb);
     d->CmdUpdateBuffer(cb, dst, off, size, pData);
+    TripForget(d, dst, off, size);
     ++d->statUpdateBuf; d->statUpdateBufBytes += (unsigned)size;
     VkBuffer sib = VK_NULL_HANDLE, twin = VK_NULL_HANDLE;
     {
@@ -2242,6 +2431,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdUpdateBuffer(VkCommandBuffer cb, VkBuf
     }
     if (sib) d->CmdUpdateBuffer(cb, sib, off, size, pData);
     if (twin) d->CmdUpdateBuffer(cb, twin, off, size, pData);
+    if (ChainOn(d)) ChainMirror(d, cb, dst, off, size, pData, 0);
 }
 
 // Lock NOT held. The right eye's copy of a buffer (VKBufferTwins), or null.
@@ -2258,6 +2448,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdCopyBuffer(VkCommandBuffer cb, VkBuffe
 {
     DeviceData* d = FindDevice(cb);
     d->CmdCopyBuffer(cb, src, dst, n, p);
+    for (uint32_t i = 0; i < n; ++i) TripForget(d, dst, p[i].dstOffset, p[i].size);
     // New bytes in the trip buffer: not a trip any more.
     if (Traits().tripKernels) { CmdState* s = State(d, cb); if (s->tripBuffer == dst) s->tripBuffer = VK_NULL_HANDLE; }
     VkBuffer sib = VK_NULL_HANDLE;
@@ -2274,6 +2465,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdCopyBuffer2(VkCommandBuffer cb, const 
 {
     DeviceData* d = FindDevice(cb);
     d->CmdCopyBuffer2(cb, p);
+    for (uint32_t i = 0; i < p->regionCount; ++i) TripForget(d, p->dstBuffer, p->pRegions[i].dstOffset, p->pRegions[i].size);
     const VkBuffer dt = TwinOf(d, p->dstBuffer);
     if (!dt) return;
     const VkBuffer st = TwinOf(d, p->srcBuffer);
@@ -2287,7 +2479,9 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdFillBuffer(VkCommandBuffer cb, VkBuffe
 {
     DeviceData* d = FindDevice(cb);
     d->CmdFillBuffer(cb, dst, off, size, v);
+    TripForget(d, dst, off, size);
     if (const VkBuffer dt = TwinOf(d, dst)) d->CmdFillBuffer(cb, dt, off, size, v);
+    if (ChainOn(d)) ChainMirror(d, cb, dst, off, size, nullptr, v);
 }
 
 // Query results copied into guest memory: under VKPushDeltas the twin takes the left's counts too, as no query runs in
@@ -2954,6 +3148,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdCopyImageToBuffer(VkCommandBuffer cb, 
 {
     DeviceData* d = FindDevice(cb);
     d->CmdCopyImageToBuffer(cb, src, sl, dst, n, p);
+    for (uint32_t i = 0; i < n; ++i) TripForget(d, dst, p[i].bufferOffset, (VkDeviceSize)p[i].imageExtent.width * p[i].imageExtent.height * p[i].imageExtent.depth * 8);
     VkImage ss = VK_NULL_HANDLE;
     {
         std::lock_guard<std::shared_mutex> g(d->lock);
@@ -2985,6 +3180,8 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdCopyImageToBuffer2(VkCommandBuffer cb,
 {
     DeviceData* d = FindDevice(cb);
     d->CmdCopyImageToBuffer2(cb, p);
+    for (uint32_t i = 0; i < p->regionCount; ++i)
+        TripForget(d, p->dstBuffer, p->pRegions[i].bufferOffset, (VkDeviceSize)p->pRegions[i].imageExtent.width * p->pRegions[i].imageExtent.height * p->pRegions[i].imageExtent.depth * 8);
     VkImage ss = VK_NULL_HANDLE;
     { std::lock_guard<std::shared_mutex> g(d->lock); if (ImageIsStereo(d, p->srcImage, &ss)) ++d->statDoubledToBuffer; }
     const VkBuffer dt = TwinOf(d, p->dstBuffer);
@@ -3566,11 +3763,15 @@ static void Reestablish(DeviceData* d, CmdState* s, const GfxState& g)
                 continue;
             }
             IssueDyn(d, cb, e->fn, e->key, e->data(), e->len);
-            if (e->fn == Dyn::ViewportWithCount) vpSeq = e->seq;
+            if (e->fn == Dyn::ViewportWithCount) { vpSeq = e->seq; NoteViewport(s, e->data(), e->len); }
             if (e->fn == Dyn::ScissorWithCount) scSeq = e->seq;
         }
         // A core viewport/scissor set after the WithCount one is the live state.
-        if (!g.viewports.empty() && g.viewportSeq > vpSeq) d->CmdSetViewport(cb, g.viewportFirst, (uint32_t)g.viewports.size(), g.viewports.data());
+        if (!g.viewports.empty() && g.viewportSeq > vpSeq)
+        {
+            d->CmdSetViewport(cb, g.viewportFirst, (uint32_t)g.viewports.size(), g.viewports.data());
+            NoteViewport(s, g.viewports.data(), sizeof(VkViewport));
+        }
         if (!g.scissors.empty() && g.scissorSeq > scSeq) d->CmdSetScissor(cb, g.scissorFirst, (uint32_t)g.scissors.size(), g.scissors.data());
         static std::atomic<int> s_skipLog{24};
         if (!skipped.empty() && s_skipLog.fetch_sub(1, std::memory_order_relaxed) > 0)
@@ -3739,7 +3940,10 @@ static void ReplayOne(DeviceData* d, CmdState* s, const Rec& r, const uint8_t* d
         if (d->CmdBindIndexBuffer2) d->CmdBindIndexBuffer2(cb, RightBuf(d, (VkBuffer)r.h[0]), r.h[1], r.h[2], (VkIndexType)r.u[0]);
         else d->CmdBindIndexBuffer(cb, RightBuf(d, (VkBuffer)r.h[0]), r.h[1], (VkIndexType)r.u[0]);
         break;
-    case Op::DynState: IssueDyn(d, cb, (Dyn)r.u[0], r.u[1], data, r.dataLen); break;
+    case Op::DynState:
+        if ((Dyn)r.u[0] == Dyn::ViewportWithCount) NoteViewport(s, data, r.dataLen);
+        IssueDyn(d, cb, (Dyn)r.u[0], r.u[1], data, r.dataLen);
+        break;
     case Op::BindVertex:
     {
         std::vector<VkBuffer> bufs((const VkBuffer*)data, (const VkBuffer*)data + r.u[1]);
@@ -3764,7 +3968,7 @@ static void ReplayOne(DeviceData* d, CmdState* s, const Rec& r, const uint8_t* d
         break;
     }
     case Op::PushConstants: d->CmdPushConstants(cb, (VkPipelineLayout)r.h[0], r.u[0], r.u[1], r.u[2], data); break;
-    case Op::Viewport: d->CmdSetViewport(cb, r.u[0], r.u[1], (const VkViewport*)data); break;
+    case Op::Viewport: NoteViewport(s, data, r.dataLen); d->CmdSetViewport(cb, r.u[0], r.u[1], (const VkViewport*)data); break;
     case Op::Scissor:
         d->CmdSetScissor(cb, r.u[0], r.u[1], (const VkRect2D*)data);
         if (Traits().portalScissor) { s->gfx.scissors.assign((const VkRect2D*)data, (const VkRect2D*)data + r.u[1]); s->gfx.scissorFirst = r.u[0]; s->portalWide = false; }
@@ -3965,20 +4169,34 @@ static void ResolvePassShadows(DeviceData* d, CmdState* s, const std::vector<Rec
     s->replayShadow.clear();
     for (uint32_t i = 0; i < 32; ++i)
         if (s->passStart.sets[i].set) s->replayShadow.emplace(s->passStart.sets[i].set, VK_NULL_HANDLE);
-    for (const Rec& r : recs)
+    auto addBinds = [&](const std::vector<Rec>& rs, const std::vector<uint8_t>& bl)
     {
-        if (r.op != Op::BindSets) continue;
-        const uint32_t count = r.u[2];
-        if (!count || r.dataLen < count * sizeof(VkDescriptorSet)) continue;
-        const VkDescriptorSet* sets = (const VkDescriptorSet*)(blob.data() + r.dataOff);
-        for (uint32_t i = 0; i < count; ++i)
-            if (sets[i]) s->replayShadow.emplace(sets[i], VK_NULL_HANDLE);
-    }
-    if (s->replayShadow.empty()) return;
+        for (const Rec& r : rs)
+        {
+            if (r.op != Op::BindSets) continue;
+            const uint32_t count = r.u[2];
+            if (!count || r.dataLen < count * sizeof(VkDescriptorSet)) continue;
+            const VkDescriptorSet* sets = (const VkDescriptorSet*)(bl.data() + r.dataOff);
+            for (uint32_t i = 0; i < count; ++i)
+                if (sets[i]) s->replayShadow.emplace(sets[i], VK_NULL_HANDLE);
+        }
+    };
+    addBinds(recs, blob);
+    std::vector<VkCommandBuffer> secondaries;
+    for (const Rec& r : recs)
+        if (r.op == Op::Execute && r.dataLen >= r.u[0] * sizeof(VkCommandBuffer))
+            for (uint32_t i = 0; i < r.u[0]; ++i) secondaries.push_back(((const VkCommandBuffer*)(blob.data() + r.dataOff))[i]);
+    if (s->replayShadow.empty() && secondaries.empty()) return;
     unsigned shadowed = 0, unshadowed = 0, unknown = 0;
     std::shared_lock<std::shared_mutex> rd(d->lock, std::defer_lock);
     std::unique_lock<std::shared_mutex> ex(d->lock, std::defer_lock);
     if (Traits().sharedCollect) rd.lock(); else ex.lock();   // set lookups only (ShadowSetFor)
+    // The secondaries the replay inlines (Op::Execute) bind their own sets: without them the right eye reads the left's.
+    for (VkCommandBuffer c : secondaries)
+    {
+        auto it = d->cmdStates.find(c);
+        if (it != d->cmdStates.end()) addBinds(it->second->recs, it->second->blob);
+    }
     for (auto& kv : s->replayShadow)
     {
         VkDescriptorSet sh = ShadowSetFor(d, kv.first);

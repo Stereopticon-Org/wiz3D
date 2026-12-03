@@ -153,14 +153,17 @@ Games that render stereoscopic 3D themselves and display that via 3D Vision's 'D
 | DOOM (2016) | PC | `Stereo-Injector/Vulkan/64-bit` | ✅ Working | Graphics API: Vulkan (`DOOMx64vk.exe`). |
 | DOOM Eternal | PC | `Stereo-Injector/Vulkan/64-bit` | ✅ Working | Turn "Present From Compute" off in the video settings. DLSS works. |
 | Wolfenstein II: The New Colossus | PC (Xbox app 1.5.0.0) | `Stereo-Injector/Vulkan/64-bit` | ✅ Working | SR Weave only: the game presents from a compute queue, so Half SBS shows the left eye and the on-screen display is not drawn. |
+| No Man's Sky | PC (Xbox app 7.16.0.0) | `Stereo-Injector/Vulkan/64-bit` in `Content\Binaries` | ✅ Working | Replaces the game's own `vulkan-1.dll`: keep a backup, and copy ours again after a game update. DLAA works. |
 | The Legend of Zelda: Breath of the Wild | Cemu 1.22.7 | `Stereo-Injector/Vulkan/64-bit` | ✅ Working | Graphics API: Vulkan. |
 | The Legend of Zelda: Tears of the Kingdom | Ryubing 1.3.3 | `Stereo-Injector/Vulkan/64-bit` | ✅ Working |  |
 | Ocarina of Time Remake | Lichii build-316 | `Stereo-Injector/Vulkan/64-bit` | ✅ Working |  |
+| Ocarina of Time Remake | Triforce 0.9.1, Longshot (native ports) | `Stereo-Injector/Vulkan/64-bit` without `vulkan-1.dll` | ✅ Working | Both use the system loader only: start them with the scripts on the Vulkan page. DLSS works. |
 | Donkey Kong Bananza | Lichii build-316 | `Stereo-Injector/Vulkan/64-bit` | ⚠️ Partial | Artefacts in the tutorial video windows. |
 | Mario Kart World | Lichii build-316 | `Stereo-Injector/Vulkan/64-bit` | ⚠️ Partial | The shadows under the vehicles are wrong. |
 | Gran Turismo 5 / 6, Killzone 2 / 3 / HD | RPCS3 0.0.43 | `Stereo-Injector/Vulkan/64-bit` without `vulkan-1.dll` | ✅ Working | RPCS3 refuses the proxy: start it with the script on the Vulkan page. |
 | Demon's Souls | KytyPS5 v20261102 | `Stereo-Injector/Vulkan/64-bit` without `vulkan-1.dll`, in `<KytyPS5>\wiz3D` | ✅ Working | Needs the `launch.json` lines and the 3D shader precompile on the Vulkan page. DLSS and Frame Generation work. |
-| Bloodborne | bbport (PS4 port) | `Stereo-Injector/Vulkan/64-bit` in `bin` | ✅ Working | DLSS works. |
+| Astro Bot | AstroHybrid 1.2.33 (native port) | `Stereo-Injector/Vulkan/64-bit` in `Build\RunHybrid` | ✅ Working | Needs a page file that can grow to 32 GB or more. DLSS and Frame Generation work. |
+| Bloodborne | bbport (PS4 port) | `Stereo-Injector/Vulkan/64-bit` in `bin` | ✅ Working | DLSS and Frame Generation work. |
 | Shadow of the Colossus | SotC-PC 0.75 (PS4 port) | `Stereo-Injector/Vulkan/64-bit` in `bin` | ✅ Working | Turn the atmospheric fog effect off in the launcher. DLSS and Frame Generation work. |
 | Uncharted: The Nathan Drake Collection | uncharted-windows (PS4 port) | `Stereo-Injector/Vulkan/64-bit` in `bin` | ✅ Working | FSR works. |
 | The Last Guardian | tlg_pc v2026.11.14 (PS4 port) | `Stereo-Injector/Vulkan/64-bit` in `out` | ✅ Working | Replaces the port's own `vulkan-1.dll`: keep a backup. FSR works. |

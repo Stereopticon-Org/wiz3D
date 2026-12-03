@@ -870,6 +870,211 @@ bool PatchSkyRaysCS(const uint32_t* code, size_t words, uint32_t stereoSet, std:
     return true;
 }
 
+// A fragment shader unprojecting a far-plane point M * (x, y, 0, 1) over its own z or w (reverse-Z): its view ray is read
+// at x - fsSep. The point over its |z| times a distance D is the pixel's position, which loses this eye's shift at w = D.
+bool PatchFarRaysFS(const uint32_t* code, size_t words, uint32_t stereoSet, std::vector<uint32_t>& out, unsigned* rays)
+{
+    if (rays) *rays = 0;
+    Fs m;
+    if (!m.Split(code, words)) return false;
+    m.Scan();
+    uint32_t tFloat = m.tFloat, tInt = m.tInt, tPtrUF = m.tPtrUF;
+    if (!m.fragment || !tFloat || m.firstType == SIZE_MAX || m.firstFunc == SIZE_MAX) return false;
+    auto isConst = [&](uint32_t id, float v) { auto f = m.floatBits.find(id); return f != m.floatBits.end() && f->second == Bits(v); };
+    // A value's own z or w: an extract, its absolute value, or a splat of either; keyed to the vector it came from.
+    std::unordered_map<uint32_t, uint32_t> compOf;
+    std::unordered_set<uint32_t> absZ;   // those that are |z| or its splat
+    for (const Ins& in : m.ins)
+        if (in.op == spv::Op::OpCompositeExtract && in.n == 5 && (code[in.at + 4] == 2 || code[in.at + 4] == 3))
+            compOf[code[in.at + 2]] = code[in.at + 3];
+    for (const Ins& in : m.ins)
+    {
+        const uint32_t* i = code + in.at;
+        if (in.op == spv::Op::OpExtInst && in.n == 6 && i[3] == m.glsl && i[4] == GLSLstd450FAbs)
+        {
+            auto c = compOf.find(i[5]);
+            if (c == compOf.end()) continue;
+            compOf[i[2]] = c->second;
+            spv::Op op;
+            const uint32_t* x = m.At(i[5], &op);
+            if (x && op == spv::Op::OpCompositeExtract && x[4] == 2) absZ.insert(i[2]);
+        }
+    }
+    for (const Ins& in : m.ins)
+    {
+        const uint32_t* i = code + in.at;
+        if (in.op != spv::Op::OpCompositeConstruct || in.n < 5) continue;
+        uint32_t v = 0;
+        bool ok = true, z = true;
+        for (uint16_t k = 3; k < in.n && ok; ++k)
+        {
+            auto c = compOf.find(i[k]);
+            ok = c != compOf.end() && (!v || v == c->second);
+            if (ok) v = c->second;
+            z = z && absZ.count(i[k]);
+        }
+        if (!ok || !v) continue;
+        compOf[i[2]] = v;
+        if (z) absZ.insert(i[2]);
+    }
+    // A direction: the divided point reaches a normalize (through matrices and swizzles).
+    std::unordered_map<uint32_t, std::vector<size_t>> users;
+    for (size_t k = 0; k < m.ins.size(); ++k)
+    {
+        const Ins& in = m.ins[k];
+        const uint32_t* i = code + in.at;
+        bool hr = false, ht = false;
+        spv::HasResultAndType(in.op, &hr, &ht);
+        if (!hr || !ht) continue;
+        for (uint16_t a = 3; a < in.n; ++a) users[i[a]].push_back(k);
+    }
+    auto toNormalize = [&](uint32_t v) {
+        std::vector<std::pair<uint32_t, int>> todo{ { v, 0 } };
+        std::unordered_set<uint32_t> seen;
+        while (!todo.empty())
+        {
+            const auto [id, depth] = todo.back(); todo.pop_back();
+            if (depth > 4 || !seen.insert(id).second) continue;
+            for (size_t k : users[id])
+            {
+                const Ins& in = m.ins[k];
+                const uint32_t* i = code + in.at;
+                if (in.op == spv::Op::OpExtInst && in.n >= 6 && i[3] == m.glsl && i[4] == GLSLstd450Normalize) return true;
+                if (in.op == spv::Op::OpMatrixTimesVector || in.op == spv::Op::OpVectorTimesMatrix || in.op == spv::Op::OpVectorShuffle ||
+                    in.op == spv::Op::OpCopyObject) todo.push_back({ i[2], depth + 1 });
+            }
+        }
+        return false; };
+    std::unordered_set<uint32_t> dividedByOwn;
+    struct Point { uint32_t mul, div; };                // its multiply and the |z| it is divided by
+    std::unordered_map<size_t, Point> points;           // VectorTimesScalar(divided, D): a position
+    for (const Ins& in : m.ins)
+        if (in.op == spv::Op::OpFDiv)
+        {
+            const uint32_t v = code[in.at + 3], div = code[in.at + 4];
+            auto c = compOf.find(div);
+            if (c == compOf.end() || c->second != v) continue;
+            if (toNormalize(code[in.at + 2])) { dividedByOwn.insert(v); continue; }
+            if (absZ.count(div))
+                for (size_t k : users[code[in.at + 2]])
+                    if (m.ins[k].op == spv::Op::OpVectorTimesScalar && code[m.ins[k].at + 3] == code[in.at + 2]) points[k] = { v, div };
+        }
+    // A matrix loaded from a block, through any depth of access chains.
+    auto blockMatrix = [&](uint32_t id) {
+        spv::Op op;
+        const uint32_t* l = m.At(id, &op);
+        if (!l || op != spv::Op::OpLoad) return false;
+        uint32_t p = l[3];
+        for (int g = 0; g < 8; ++g)
+        {
+            const uint32_t* a = m.At(p, &op);
+            if (!a || (op != spv::Op::OpAccessChain && op != spv::Op::OpInBoundsAccessChain)) break;
+            p = a[3];
+        }
+        auto c = m.varClass.find(p);
+        return c != m.varClass.end() && (c->second == (uint32_t)spv::StorageClass::Uniform ||
+            c->second == (uint32_t)spv::StorageClass::StorageBuffer || c->second == (uint32_t)spv::StorageClass::PushConstant); };
+    uint32_t next = code[3];
+    std::unordered_map<uint32_t, uint32_t> shifted;   // the (x, y, 0, 1) construct -> its copy with x - fsSep
+    std::unordered_map<size_t, uint32_t> muls;        // the multiply -> the construct it reads
+    std::unordered_map<uint32_t, size_t> farMul;      // a far-plane point -> its multiply
+    for (size_t k = 0; k < m.ins.size(); ++k)
+    {
+        const Ins& in = m.ins[k];
+        if (in.op != spv::Op::OpMatrixTimesVector && in.op != spv::Op::OpVectorTimesMatrix) continue;
+        const uint32_t* i = code + in.at;
+        const bool mv = in.op == spv::Op::OpMatrixTimesVector;
+        const uint32_t mat = mv ? i[3] : i[4], vec = mv ? i[4] : i[3];
+        if (!blockMatrix(mat)) continue;
+        spv::Op op;
+        const uint32_t* c = m.At(vec, &op);
+        if (!c || op != spv::Op::OpCompositeConstruct) continue;
+        const uint16_t cn = (uint16_t)(c[0] >> 16);
+        auto vt = m.vecOf.find(c[1]);
+        if (vt == m.vecOf.end() || vt->second != 4 || cn < 6 || !isConst(c[cn - 2], 0.f) || !isConst(c[cn - 1], 1.f)) continue;
+        farMul[i[2]] = k;
+        if (!dividedByOwn.count(i[2])) continue;
+        if (!shifted.count(vec)) shifted[vec] = next++;
+        muls[k] = vec;
+    }
+    for (auto p = points.begin(); p != points.end(); )
+        if (!farMul.count(p->second.mul) || dividedByOwn.count(p->second.mul)) p = points.erase(p); else ++p;
+    if (shifted.empty() && points.empty()) return false;
+
+    Emit deco, types;
+    if (!tInt) { tInt = next++; types.Op(spv::Op::OpTypeInt, { tInt, 32, 1 }); }
+    const uint32_t cI1 = next++, cI2 = next++, cI4 = next++, tS = next++, tPtrS = next++, vStereo = next++;
+    types.Op(spv::Op::OpConstant, { tInt, cI1, 1 });
+    types.Op(spv::Op::OpConstant, { tInt, cI2, 2 });
+    types.Op(spv::Op::OpConstant, { tInt, cI4, 4 });
+    DeclareStereo(types, deco, tFloat, tS, tPtrS, vStereo, tPtrUF, next, stereoSet);
+    auto member = [&](Emit& e, uint32_t index) {
+        const uint32_t p = next++, v = next++;
+        e.Op(spv::Op::OpAccessChain, { tPtrUF, p, vStereo, index });
+        e.Op(spv::Op::OpLoad, { tFloat, v, p });
+        return v; };
+
+    out.clear();
+    out.reserve(words + 32 * shifted.size() + 96 * points.size() + 64);
+    out.insert(out.end(), code, code + 5);
+    for (size_t k = 0; k < m.ins.size(); ++k)
+    {
+        const Ins& in = m.ins[k];
+        const uint32_t* i = code + in.at;
+        if (k == m.firstType) out.insert(out.end(), deco.v.begin(), deco.v.end());
+        if (k == m.firstFunc) out.insert(out.end(), types.v.begin(), types.v.end());
+        if (in.op == spv::Op::OpEntryPoint && code[1] >= 0x00010400)
+        {
+            const size_t head = out.size();
+            out.insert(out.end(), i, i + in.n);
+            out.push_back(vStereo);
+            out[head] = ((uint32_t)(out.size() - head) << 16) | (uint32_t)spv::Op::OpEntryPoint;
+            continue;
+        }
+        const size_t at = out.size();
+        out.insert(out.end(), i, i + in.n);
+        auto mu = muls.find(k);
+        if (mu != muls.end()) out[at + (in.op == spv::Op::OpMatrixTimesVector ? 4 : 3)] = shifted[mu->second];
+        auto pt = points.find(k);
+        if (pt != points.end())
+        {
+            // P = v / |v.z| * D. Moving ndc x by -s moves P by -s * D * M.x / |v.z|, s * D = fsSep * (max(D, wMin) - conv).
+            const Ins& mi = m.ins[farMul[pt->second.mul]];
+            const uint32_t* q = code + mi.at;
+            const bool mv = mi.op == spv::Op::OpMatrixTimesVector;
+            spv::Op cop;
+            const uint32_t* c = m.At(mv ? q[4] : q[3], &cop);
+            const uint32_t one = c[(c[0] >> 16) - 1], zero = c[(c[0] >> 16) - 2], D = i[4];
+            const uint32_t P = next++, unit = next++, col = next++, cz = next++, wc = next++, df = next++, sd = next++, dP = next++;
+            out[at + 2] = P;
+            Emit e;
+            const uint32_t fsSep = member(e, cI4), conv = member(e, cI1), wMin = member(e, cI2);
+            e.Op(spv::Op::OpCompositeConstruct, { c[1], unit, one, zero, zero, zero });
+            if (mv) e.Op(mi.op, { q[1], col, q[3], unit }); else e.Op(mi.op, { q[1], col, unit, q[4] });
+            e.Op(spv::Op::OpFDiv, { q[1], cz, col, pt->second.div });
+            e.Op(spv::Op::OpExtInst, { tFloat, wc, m.glsl, GLSLstd450FMax, D, wMin });
+            e.Op(spv::Op::OpFSub, { tFloat, df, wc, conv });
+            e.Op(spv::Op::OpFMul, { tFloat, sd, fsSep, df });
+            e.Op(spv::Op::OpVectorTimesScalar, { i[1], dP, cz, sd });
+            e.Op(spv::Op::OpFSub, { i[1], i[2], P, dP });
+            out.insert(out.end(), e.v.begin(), e.v.end());
+            continue;
+        }
+        auto sh = in.op == spv::Op::OpCompositeConstruct ? shifted.find(i[2]) : shifted.end();
+        if (sh == shifted.end()) continue;
+        const uint32_t x = next++, x2 = next++;
+        Emit e;
+        const uint32_t fsSep = member(e, cI4);
+        e.Op(spv::Op::OpCompositeExtract, { tFloat, x, i[2], 0 });
+        e.Op(spv::Op::OpFSub, { tFloat, x2, x, fsSep });
+        e.Op(spv::Op::OpCompositeInsert, { i[1], sh->second, x2, i[2], 0 });
+        out.insert(out.end(), e.v.begin(), e.v.end());
+    }
+    out[3] = next;
+    if (rays) *rays = (unsigned)(shifted.size() + points.size());
+    return true;
+}
+
 // A compute pass rebuilding positions as rows.(ndc, 1) * depth and projecting them through a camera block (screen-space
 // reflections): the right run's ray, eye origin (sep*conv * column 0) and projections (x += sep*(w - conv*v.w)).
 bool PatchEyeRaysCS(const uint32_t* code, size_t words, uint32_t stereoSet, uint32_t projBinding, uint32_t projMembers,

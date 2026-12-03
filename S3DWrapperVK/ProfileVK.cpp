@@ -41,8 +41,8 @@ const Switch kSwitches[] = {
     B(VKShadowSetTwins), B(VKDynByPipeline), B(VKPushDeltas),
     B(VKPinLayer),
     B(VKHideDescriptorBuffer), B(VKHideDepthBiasControl), B(VKMonoPassCopies), B(VKMeshDraws),
-    B(VKScreenUvVaryings), B(VKFroxelLookups), B(VKFragCoordRays), B(VKFroxelCornerRays),
-    B(VKDepthSprites), B(VKOcclusionBothEyes),
+    B(VKScreenUvVaryings), B(VKFroxelLookups), B(VKFragCoordRays), B(VKFarPlaneRays), B(VKFroxelCornerRays),
+    B(VKDepthSprites), B(VKOcclusionBothEyes), B(VKWaterReflections),
     F(VKUnitWEpsilon), B(VKStereoDLSS), B(VKStereoDLSSMvTwin), B(VKWeaveGpuSync), B(VKFrameGen), B(VKShadowAtlasByShape), I(VKDumpModifiedShaders),
 };
 #undef B
