@@ -46,6 +46,13 @@ uint32_t HunterComputeCRC32(const void* bytecode, uint32_t sizeBytes);
 // Record that a draw used these two bound shaders. 0 == stage unbound.
 void HunterNoteDraw(uint32_t vsCrc, uint32_t psCrc);
 
+// 0.4.5 issue #52: record a texture-pointer fingerprint used by the draw, so the
+// capture report (Numpad 3) can list which TextureCRC values each shader sees.
+// `stage` says whether the texture is bound to the VS or PS. Hash scheme matches
+// TextureMatchesWhenFilter so authors can round-trip values into
+// `<When TextureCRC="0x..."/>`. Called from hot gate only when HunterIsActive().
+void HunterNoteDrawTexture(uint32_t shaderCrc, HuntStage stage, uint32_t textureCrc);
+
 // Returns true if the currently hunted CRC matches either bound shader.
 // Called at every Draw*; symmetric skip keeps both eyes drawing the same
 // no-op (no left-only ghost of the hidden shader).

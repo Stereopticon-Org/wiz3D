@@ -113,9 +113,31 @@ STDMETHODIMP CBaseStereoRenderer::CreatePixelShader(CONST DWORD* pFunction, IDir
 // Called at the top of every top-level Draw method; the Splitted internal
 // variants don't need this because they're reached only when the top-level
 // gate let the draw through.
-static inline bool HunterGateDX9(DWORD vsCRC, DWORD psCRC)
+// 0.4.5 issue #52: when hunt mode is on, also fingerprint each bound texture
+// (same FNV-hash-of-pointer scheme as TextureMatchesWhenFilter) and record it
+// against the current VS+PS CRCs so the Numpad 3 report can enumerate them.
+// Templated on the device type so we can call GetTexture on the proxy from
+// here without exposing a header include just for the shim.
+template <typename Dev>
+static inline bool HunterGateDX9(Dev& dev, DWORD vsCRC, DWORD psCRC)
 {
 	wiz3d::dx9::HunterNoteDraw(vsCRC, psCRC);
+	if (wiz3d::dx9::HunterIsActive() && (vsCRC || psCRC))
+	{
+		for (DWORD stage = 0; stage < 16; ++stage)
+		{
+			IDirect3DBaseTexture9* tex = nullptr;
+			if (SUCCEEDED(dev.GetTexture(stage, &tex)) && tex)
+			{
+				uint32_t h = 0x811c9dc5u;
+				const uint8_t* b = reinterpret_cast<const uint8_t*>(&tex);
+				for (size_t i = 0; i < sizeof(void*); ++i) { h ^= b[i]; h *= 0x01000193u; }
+				tex->Release();
+				if (psCRC) wiz3d::dx9::HunterNoteDrawTexture(psCRC, wiz3d::dx9::HuntStage::PS, h);
+				if (vsCRC) wiz3d::dx9::HunterNoteDrawTexture(vsCRC, wiz3d::dx9::HuntStage::VS, h);
+			}
+		}
+	}
 	return wiz3d::dx9::HunterShouldSkipDraw(vsCRC, psCRC);
 }
 
@@ -123,7 +145,7 @@ STDMETHODIMP CBaseStereoRenderer::DrawPrimitive(
 	D3DPRIMITIVETYPE PrimitiveType, UINT StartVertex, UINT PrimitiveCount)
 {
 	DUMP_CMD_DRAW(DrawPrimitive,PrimitiveType,StartVertex,PrimitiveCount);
-	if (HunterGateDX9(m_VSPipelineData.m_CurrentShaderData.CRC32,
+	if (HunterGateDX9(m_Direct3DDevice, m_VSPipelineData.m_CurrentShaderData.CRC32,
 	                  m_PSPipelineData.m_CurrentShaderData.CRC32))
 		return S_OK;
 
@@ -276,7 +298,7 @@ STDMETHODIMP CBaseStereoRenderer::DrawIndexedPrimitive(
 	UINT PrimitiveCount)
 {
 	DUMP_CMD_DRAW(DrawIndexedPrimitive,PrimitiveType,BaseVertexIndex,MinVertexIndex,NumVertices,StartIndex,PrimitiveCount);
-	if (HunterGateDX9(m_VSPipelineData.m_CurrentShaderData.CRC32,
+	if (HunterGateDX9(m_Direct3DDevice, m_VSPipelineData.m_CurrentShaderData.CRC32,
 	                  m_PSPipelineData.m_CurrentShaderData.CRC32))
 		return S_OK;
 
@@ -439,7 +461,7 @@ STDMETHODIMP CBaseStereoRenderer::DrawPrimitiveUP(
 {
 	JustData vertexStreamZeroData(pVertexStreamZeroData,VertexStreamZeroStride * GetVertexCount(PrimitiveType,PrimitiveCount));
 	DUMP_CMD_DRAW(DrawPrimitiveUP,PrimitiveType,PrimitiveCount,vertexStreamZeroData,VertexStreamZeroStride);
-	if (HunterGateDX9(m_VSPipelineData.m_CurrentShaderData.CRC32,
+	if (HunterGateDX9(m_Direct3DDevice, m_VSPipelineData.m_CurrentShaderData.CRC32,
 	                  m_PSPipelineData.m_CurrentShaderData.CRC32))
 		return S_OK;
 
@@ -610,7 +632,7 @@ STDMETHODIMP CBaseStereoRenderer::DrawIndexedPrimitiveUP(
 	}
 #endif // FINAL_RELEASE
 
-	if (HunterGateDX9(m_VSPipelineData.m_CurrentShaderData.CRC32,
+	if (HunterGateDX9(m_Direct3DDevice, m_VSPipelineData.m_CurrentShaderData.CRC32,
 	                  m_PSPipelineData.m_CurrentShaderData.CRC32))
 		return S_OK;
 

@@ -672,6 +672,15 @@ void OSDRenderer9::Render(IDirect3DDevice9* device, UINT bbW, UINT bbH,
     IDirect3DStateBlock9* sb = nullptr;
     if (FAILED(device->CreateStateBlock(D3DSBT_ALL, &sb)) || !sb) return;
 
+    // 0.4.5: force a full-backbuffer viewport. D3DFVF_XYZRHW vertices below
+    // address pixels in [0, bbW) x [0, bbH), and if the game left a smaller
+    // viewport set (common in windowed mode where the game's last viewport
+    // was its main render target smaller than the BB), those vertices get
+    // clipped and the OSD looks like it was anchored off-screen to the right
+    // (issue #50). The state block restores the game's viewport on Apply.
+    D3DVIEWPORT9 vp = { 0, 0, bbW, bbH, 0.f, 1.f };
+    device->SetViewport(&vp);
+
     // Minimal fixed-function state for alpha-blended textured quads.
     device->SetVertexShader(nullptr);
     device->SetPixelShader(nullptr);

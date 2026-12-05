@@ -57,6 +57,10 @@ inline CrcStageKey MakeKey(uint32_t crc, HuntStage s) { return (uint64_t(crc) <<
 std::unordered_map<CrcStageKey, HuntMeta>   s_known;
 std::unordered_set<CrcStageKey>             s_drewThisFrame;
 std::unordered_map<CrcStageKey, uint32_t>   s_drawCountForFrame;
+// 0.4.5 issue #52: per-shader set of bound-texture fingerprints seen over the
+// hunt session. Lives until hunt exit / capture, so the Numpad 3 report shows
+// every texture CRC an author might want to filter on with `<When TextureCRC=>`.
+std::unordered_map<CrcStageKey, std::unordered_set<uint32_t>> s_texCRCsForShader;
 std::vector<CrcStageKey>                    s_cycle;
 size_t                                      s_cycleIdx = 0;
 
@@ -192,6 +196,14 @@ void HunterNoteDraw(uint32_t vsCrc, uint32_t psCrc)
     }
 }
 
+void HunterNoteDrawTexture(uint32_t shaderCrc, HuntStage stage, uint32_t textureCrc)
+{
+    if (!shaderCrc || !textureCrc) return;
+    if (!PathIsOn()) return;
+    std::lock_guard<std::mutex> g(s_lock);
+    s_texCRCsForShader[MakeKey(shaderCrc, stage)].insert(textureCrc);
+}
+
 bool HunterShouldSkipDraw(uint32_t vsCrc, uint32_t psCrc)
 {
     // 0.5.0 cycle-flash (port from DX11): the hunted shader flashes on/off
@@ -255,6 +267,10 @@ void HunterOnToggle()
     {
         // Leaving hunt — restore all draws (Unity-safe recovery).
         s_hidden.store(0, std::memory_order_release);
+        // 0.4.5 issue #52: drop the texture-CRC sets so a fresh hunt gets a
+        // clean capture report (texture pointers aren't stable across
+        // Reset() / recreate, so stale entries would confuse authors).
+        s_texCRCsForShader.clear();
     }
     else
     {
@@ -395,6 +411,7 @@ void HunterOnCapture()
     CrcStageKey hidden;
     HuntMeta    meta;
     uint32_t    drawsSeen;
+    std::vector<uint32_t> texCrcs;
     {
         std::lock_guard<std::mutex> g(s_lock);
         // 0.4.1: if the user presses Numpad 3 before cycling, auto-pick the first
@@ -417,6 +434,13 @@ void HunterOnCapture()
         meta = it->second;
         auto dit = s_drawCountForFrame.find(hidden);
         drawsSeen = (dit == s_drawCountForFrame.end()) ? 0 : dit->second;
+        // 0.4.5 issue #52: pull the texture-CRC set accumulated this hunt session.
+        auto tit = s_texCRCsForShader.find(hidden);
+        if (tit != s_texCRCsForShader.end())
+        {
+            texCrcs.assign(tit->second.begin(), tit->second.end());
+            std::sort(texCrcs.begin(), texCrcs.end());
+        }
     }
 
     uint32_t  crc   = (uint32_t)(hidden >> 1);
@@ -462,6 +486,28 @@ void HunterOnCapture()
     else
     {
         fprintf(fp, "No bytecode retained for this shader.\n");
+    }
+
+    // 0.4.5 issue #52: texture-pointer fingerprints observed on this shader's draws,
+    // so an author can pick which one to filter on in `<When TextureCRC="..."/>`.
+    // See TextureMatchesWhenFilter in BaseStereoRenderer_Main.cpp for the hash.
+    if (!texCrcs.empty())
+    {
+        fprintf(fp, "\n---- Bound textures seen (%u unique) ----\n", (unsigned)texCrcs.size());
+        for (uint32_t t : texCrcs) fprintf(fp, "  TextureCRC=0x%08X\n", t);
+        fprintf(fp, "\nAuthoring note: each CRC above fingerprints one game texture that\n"
+                    "was bound while this shader drew. To target just the draws of this\n"
+                    "shader that use a specific texture (e.g. a HUD reticle vs. a health\n"
+                    "bar that share the same shader), wrap the primitive in\n"
+                    "  <ShaderPatch CRC=\"0x%08X\" Stage=\"%s\">\n"
+                    "    <When TextureCRC=\"0x%08X\"><SkipStereo/></When>\n"
+                    "  </ShaderPatch>\n",
+                crc, (stage == HuntStage::VS ? "VS" : "PS"), texCrcs[0]);
+    }
+    else
+    {
+        fprintf(fp, "\n---- Bound textures seen ----\n"
+                    "   (none captured -- re-enter hunt, draw a frame or two, then press Numpad 3)\n");
     }
 
     // DX9's shader-fix path uses iZ3D-native profile XML. The capture report
