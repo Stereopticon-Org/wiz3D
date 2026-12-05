@@ -91,14 +91,17 @@ jobs:
           if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
           Copy-Item releases $staging -Recurse
           if (Test-Path "$staging\wiz3D\SR-Native") { Remove-Item "$staging\wiz3D\SR-Native" -Recurse -Force }
-          @"
-wiz3D nightly build
-version: ${{ steps.stamp.outputs.version }}-dev
-date:    ${{ steps.stamp.outputs.date }}
-commit:  ${{ steps.stamp.outputs.sha }} (${{ github.sha }})
-tag:     nightly-latest
-source:  https://github.com/${{ github.repository }}/tree/${{ github.sha }}
-"@ | Out-File -FilePath "$staging\build-info.txt" -Encoding utf8
+          # Array-join instead of a here-string: a PowerShell here-string closer
+          # must sit at column 0, which would end the YAML "run: |" block early.
+          $info = @(
+            "wiz3D nightly build",
+            "version: ${{ steps.stamp.outputs.version }}-dev",
+            "date:    ${{ steps.stamp.outputs.date }}",
+            "commit:  ${{ steps.stamp.outputs.sha }} (${{ github.sha }})",
+            "tag:     nightly-latest",
+            "source:  https://github.com/${{ github.repository }}/tree/${{ github.sha }}"
+          ) -join "`n"
+          $info | Out-File -FilePath "$staging\build-info.txt" -Encoding utf8
           Compress-Archive -Path "$staging\*" -DestinationPath $name -CompressionLevel Optimal
           "zip=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Packed $name"
