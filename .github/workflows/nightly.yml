@@ -80,17 +80,59 @@ jobs:
       - name: Package nightly zip
         shell: pwsh
         run: |
-          $name = "wiz3D-nightly-${{ steps.stamp.outputs.date }}-${{ steps.stamp.outputs.sha }}.zip"
+          # Fixed filename so the release page shows one asset, not a pile. The
+          # commit sha and date live inside the zip in build-info.txt (and in
+          # the release title/body) so a downloaded copy is still self-identifying.
+          # Older builds remain available via the Actions tab's workflow artifacts.
+          $name = "wiz3D-nightly.zip"
           # Exclude SR-Native: its SDK DLLs can't ship from GitHub Actions
           # (same reasoning as release.yml's artifact upload).
           $staging = "nightly_staging"
           if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
           Copy-Item releases $staging -Recurse
           if (Test-Path "$staging\wiz3D\SR-Native") { Remove-Item "$staging\wiz3D\SR-Native" -Recurse -Force }
+          @"
+wiz3D nightly build
+version: ${{ steps.stamp.outputs.version }}-dev
+date:    ${{ steps.stamp.outputs.date }}
+commit:  ${{ steps.stamp.outputs.sha }} (${{ github.sha }})
+tag:     nightly-latest
+source:  https://github.com/${{ github.repository }}/tree/${{ github.sha }}
+"@ | Out-File -FilePath "$staging\build-info.txt" -Encoding utf8
           Compress-Archive -Path "$staging\*" -DestinationPath $name -CompressionLevel Optimal
           "zip=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Packed $name"
         id: pack
+
+      # Per-run workflow artifact: retains older nightlies for 90 days on the
+      # Actions tab, so testers can still pull a specific earlier build when the
+      # rolling release itself only carries the current one.
+      - name: Upload workflow artifact (90-day history)
+        uses: actions/upload-artifact@v6
+        with:
+          name: wiz3D-nightly-${{ steps.stamp.outputs.date }}-${{ steps.stamp.outputs.sha }}
+          path: ${{ steps.pack.outputs.zip }}
+          retention-days: 90
+
+      # Purge every existing asset on the rolling nightly release before upload,
+      # so the release page only ever shows the one zip from the current build.
+      - name: Clear old nightly assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $assets = gh release view nightly-latest --json assets -q '.assets[].name' 2>$null
+          if ($LASTEXITCODE -eq 0 -and $assets) {
+            $assets -split "`r?`n" | ForEach-Object {
+              $n = $_.Trim()
+              if ($n) {
+                Write-Host "Deleting old asset: $n"
+                gh release delete-asset nightly-latest $n --repo ${{ github.repository }} --yes
+              }
+            }
+          } else {
+            Write-Host "No existing nightly-latest release / assets to clear."
+          }
 
       # Replace the rolling nightly-latest tag + release each run. softprops
       # handles the "delete+recreate" dance so there's never more than one
@@ -111,6 +153,12 @@ jobs:
 
             **Commit:** [`${{ steps.stamp.outputs.sha }}`](https://github.com/${{ github.repository }}/commit/${{ github.sha }})
             **Built:** ${{ steps.stamp.outputs.date }}
+
+            The zip's filename is fixed (`wiz3D-nightly.zip`); the version,
+            commit and date live inside the zip as `build-info.txt` so a
+            downloaded copy can still be identified after the fact. Older
+            nightlies remain available as workflow artifacts on the
+            [Actions tab](https://github.com/${{ github.repository }}/actions/workflows/nightly.yml).
 
             The following vendor runtimes are not bundled with nightlies -- their
             SDKs live on local build PCs only:
