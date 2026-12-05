@@ -435,8 +435,11 @@ static void HookFactorySwapChainSlot(void* pFactory)
 	HookFactory2SwapChainSlots(pFactory);
 }
 
+extern void EnsureWrapperInitialized10();
+
 STDMETHODIMP Hooked_CreateDXGIFactory(REFIID riid, void **ppFactory, HMODULE hCallingModule)
 {
+	EnsureWrapperInitialized10();
 	if (IsInternalCall() || gInfo.UseMonoDeviceWrapper)
 		return CreateDXGIFactory(riid, ppFactory);
 
@@ -461,6 +464,7 @@ typedef HRESULT (STDMETHODCALLTYPE *PFNCREATEDXGIFACTORY)(REFIID riid, void **pp
 
 STDMETHODIMP Hooked_CreateDXGIFactory1(REFIID riid, void **ppFactory, HMODULE hCallingModule)
 {
+	EnsureWrapperInitialized10();
 	HMODULE hDXGI = GetModuleHandle(_T("dxgi.dll"));
 	PFNCREATEDXGIFACTORY p = (PFNCREATEDXGIFACTORY)GetProcAddress(hDXGI, "CreateDXGIFactory1");
 
@@ -687,6 +691,7 @@ typedef HRESULT (STDMETHODCALLTYPE *PFNCREATEDXGIFACTORY2)(UINT Flags, REFIID ri
 
 STDMETHODIMP Hooked_CreateDXGIFactory2(UINT Flags, REFIID riid, void **ppFactory, HMODULE hCallingModule)
 {
+    EnsureWrapperInitialized10();
     HMODULE hDXGI = GetModuleHandle(_T("dxgi.dll"));
     PFNCREATEDXGIFACTORY2 pReal =
         (PFNCREATEDXGIFACTORY2)GetProcAddress(hDXGI, "CreateDXGIFactory2");

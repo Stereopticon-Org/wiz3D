@@ -726,8 +726,11 @@ void GetDriverModuleName(LPTSTR ModuleName, LPCTSTR Key)
 	}
 }
 
+extern void EnsureWrapperInitialized10();
+
 S3DWRAPPER10_API HRESULT WINAPI OpenAdapter10(D3D10DDIARG_OPENADAPTER* pOpenData )
 {
+	EnsureWrapperInitialized10();
 	HRESULT hResult = S_OK;
 	TCHAR moduleName[MAX_PATH];
 	GetDriverModuleName(moduleName, D3D10_VISTA_MODULE_NAME);
@@ -775,6 +778,7 @@ S3DWRAPPER10_API HRESULT WINAPI OpenAdapter10(D3D10DDIARG_OPENADAPTER* pOpenData
 
 S3DWRAPPER10_API HRESULT WINAPI OpenAdapter10_2(D3D10DDIARG_OPENADAPTER* pOpenData )
 {
+	EnsureWrapperInitialized10();
 	HRESULT hResult = S_OK;
 	TCHAR moduleName[MAX_PATH];
 	GetDriverModuleName(moduleName, D3D10_WIN7_MODULE_NAME);

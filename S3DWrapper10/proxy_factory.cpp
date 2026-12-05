@@ -341,15 +341,22 @@ Texture3D10Proxy* TryUnwrapTexture3D_10(ID3D10Resource* p)
 
 } // namespace wiz3d
 
+// 0.4.5 issues #39/#40: run the deferred DllMain init on the first time the
+// wrapper is exercised from outside. Safe to call repeatedly; the inner guard
+// is one InterlockedCompareExchange.
+extern void EnsureWrapperInitialized10();
+
 extern "C" __declspec(dllexport) void
 wiz3D_WrapD3D11DeviceAndContext(void** ppDeviceInOut, void** ppContextInOut)
 {
+    EnsureWrapperInitialized10();
     wiz3d::WrapD3D11DeviceAndContext(ppDeviceInOut, ppContextInOut);
 }
 
 extern "C" __declspec(dllexport) void
 wiz3D_WrapD3D10Device(void** ppDeviceInOut)
 {
+    EnsureWrapperInitialized10();
     // DX10 Option B Stage 1: pure-passthrough wrap. Same gate as DX11 —
     // we always wrap when called so the legacy DDI path stays disabled
     // (the d3d10 dllmain only calls this when UseCOMWrap is on). The
@@ -366,6 +373,7 @@ wiz3D_WrapD3D10Device(void** ppDeviceInOut)
 extern "C" __declspec(dllexport) void
 wiz3D_WrapD3D10SwapChain(void** ppSwapChainInOut, void* pWrappedDevice)
 {
+    EnsureWrapperInitialized10();
     if (!ppSwapChainInOut || !*ppSwapChainInOut) return;
     if (!pWrappedDevice) return;
     if (!gInfo.UseCOMWrapSwapChain)
@@ -393,6 +401,7 @@ wiz3D_WrapD3D10SwapChain(void** ppSwapChainInOut, void* pWrappedDevice)
 extern "C" __declspec(dllexport) void
 wiz3D_WrapSwapChain(void** ppSwapChainInOut, void* pWrappedDevice)
 {
+    EnsureWrapperInitialized10();
     if (!ppSwapChainInOut || !*ppSwapChainInOut) return;
     if (!pWrappedDevice) return;
 

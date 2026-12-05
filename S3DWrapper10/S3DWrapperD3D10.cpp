@@ -39,8 +39,12 @@ __declspec(dllexport) DWORD WINAPI StartDDAServer()
 	return gInfo.DisableD3D10Driver;
 }
 
+// Forward-declared below; defined above DllMain.
+void EnsureWrapperInitialized10();
+
 __declspec(dllexport) DWORD WINAPI InitializeExchangeServer()
 {
+	EnsureWrapperInitialized10();
 	switch(gInfo.RouterType)
 	{
 	case 0:
@@ -212,6 +216,26 @@ void DetectShutterMode()
 	}
 }
 
+// 0.4.5 issues #39/#40: heavy init deferred out of DllMain. madCHook's
+// Initialize walks the process's modules and calls LoadLibrary on helper
+// DLLs; DevIL's ilInit registers image-format plugins (also LoadLibrary-ish);
+// DetectShutterMode probes the iZ3D kernel service and in some paths
+// LoadLibrary("ddraw.dll"). Running any of those from DLL_PROCESS_ATTACH
+// recurses into the loader lock and deadlocks or crashes against games that
+// hook GetProcAddress / LoadLibrary themselves (Okami HD via MT Framework,
+// Persona 5 Royal via its anti-tamper launcher). Pattern matches the DX9
+// wrapper (S3DWrapperD3D9.cpp:126 EnsureWrapperInitialized).
+static volatile LONG g_bWrapperInitialized10 = 0;
+
+void EnsureWrapperInitialized10()
+{
+	if (InterlockedCompareExchange(&g_bWrapperInitialized10, 1, 0) != 0)
+		return;
+	DetectShutterMode();
+	InitializeMadCHook();
+	ilInit();
+}
+
 BOOL WINAPI DllMain( HMODULE hModule,
 					DWORD  ul_reason_for_call,
 					LPVOID lpReserved
@@ -232,17 +256,15 @@ BOOL WINAPI DllMain( HMODULE hModule,
 		//_CrtSetBreakAlloc(304370);
 		gData.hModule = hModule;
 		InitDirectories();
-		DetectShutterMode();
-		InitializeMadCHook();
-		// Initialize DevIL.
-		ilInit();
+		// DetectShutterMode / InitializeMadCHook / ilInit: see EnsureWrapperInitialized10 above.
 		break;
 	}
 	case DLL_THREAD_ATTACH:
 	case DLL_THREAD_DETACH:
 		break;
 	case DLL_PROCESS_DETACH:
-		FinalizeMadCHook();
+		if (g_bWrapperInitialized10)
+			FinalizeMadCHook();
 		_RPT0(0, "S3DWrapperD3D10 memory leaks:\n");
 		break;
 	}
