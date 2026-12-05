@@ -273,6 +273,9 @@ struct ImageInfo
     VkDeviceSize      gameOff = 0;
     bool              swapchain = false;
     // Whether anything has written the sibling: an unwritten one reads as cleared memory in the right eye.
+    // Touched under the device shared_mutex. The hot Cmd{Copy,Blit,Resolve,Clear}Image paths now take only a
+    // shared lock to flip it to true (concurrent flips from different threads are benign since they write the
+    // same value), the periodic end-frame reader at Layer.cpp:146 takes the exclusive lock.
     bool              siblingWritten = false;
     // Whether the game wrote the image itself: only a written image with a blank sibling is a real gap.
     bool              everWritten = false;

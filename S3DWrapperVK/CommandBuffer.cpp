@@ -3197,8 +3197,8 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdCopyImageToBuffer2(VkCommandBuffer cb,
     d->CmdCopyImageToBuffer2(cb, &c);
 }
 
-// Lock held. A sibling that is only ever read is the right eye reading cleared
-// memory, so every path that gives one content says so here.
+// Lock held (shared is enough). A sibling that is only ever read is the right
+// eye reading cleared memory, so every path that gives one content says so here.
 static void MarkSiblingWritten(DeviceData* d, VkImage img)
 {
     auto it = d->images.find(img);
@@ -3210,7 +3210,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdCopyImage(VkCommandBuffer cb, VkImage 
     DeviceData* d = FindDevice(cb);
     d->CmdCopyImage(cb, src, sl, dst, dl, n, p);
     VkImage ss = VK_NULL_HANDLE, ds = VK_NULL_HANDLE;
-    { std::lock_guard<std::shared_mutex> g(d->lock); ImageIsStereo(d, src, &ss); if (ImageIsStereo(d, dst, &ds)) MarkSiblingWritten(d, dst); }
+    { std::shared_lock<std::shared_mutex> g(d->lock); ImageIsStereo(d, src, &ss); if (ImageIsStereo(d, dst, &ds)) MarkSiblingWritten(d, dst); }
     if (!ds) return;
     d->CmdCopyImage(cb, ss ? ss : src, sl, ds, dl, n, p);
 }
@@ -3259,7 +3259,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdResolveImage(VkCommandBuffer cb, VkIma
     DeviceData* d = FindDevice(cb);
     d->CmdResolveImage(cb, src, sl, dst, dl, n, p);
     VkImage ss = VK_NULL_HANDLE, ds = VK_NULL_HANDLE;
-    { std::lock_guard<std::shared_mutex> g(d->lock); ImageIsStereo(d, src, &ss); if (ImageIsStereo(d, dst, &ds)) MarkSiblingWritten(d, dst); }
+    { std::shared_lock<std::shared_mutex> g(d->lock); ImageIsStereo(d, src, &ss); if (ImageIsStereo(d, dst, &ds)) MarkSiblingWritten(d, dst); }
     if (ds) d->CmdResolveImage(cb, ss ? ss : src, sl, ds, dl, n, p);
 }
 
@@ -3350,7 +3350,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdCopyImage2(VkCommandBuffer cb, const V
     d->CmdCopyImage2(cb, p);
     if (!Vk().VKDynamicRendering) return;
     VkImage ss = VK_NULL_HANDLE, ds = VK_NULL_HANDLE;
-    { std::lock_guard<std::shared_mutex> g(d->lock); ImageIsStereo(d, p->srcImage, &ss); if (ImageIsStereo(d, p->dstImage, &ds)) MarkSiblingWritten(d, p->dstImage); }
+    { std::shared_lock<std::shared_mutex> g(d->lock); ImageIsStereo(d, p->srcImage, &ss); if (ImageIsStereo(d, p->dstImage, &ds)) MarkSiblingWritten(d, p->dstImage); }
     if (!ds) return;
     VkCopyImageInfo2 c = *p;
     c.srcImage = ss ? ss : p->srcImage; c.dstImage = ds;
@@ -3363,7 +3363,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdBlitImage2(VkCommandBuffer cb, const V
     d->CmdBlitImage2(cb, p);
     if (!Vk().VKDynamicRendering) return;
     VkImage ss = VK_NULL_HANDLE, ds = VK_NULL_HANDLE;
-    { std::lock_guard<std::shared_mutex> g(d->lock); ImageIsStereo(d, p->srcImage, &ss); if (ImageIsStereo(d, p->dstImage, &ds)) MarkSiblingWritten(d, p->dstImage); }
+    { std::shared_lock<std::shared_mutex> g(d->lock); ImageIsStereo(d, p->srcImage, &ss); if (ImageIsStereo(d, p->dstImage, &ds)) MarkSiblingWritten(d, p->dstImage); }
     if (!ds) return;
     VkBlitImageInfo2 c = *p;
     c.srcImage = ss ? ss : p->srcImage; c.dstImage = ds;
@@ -3376,7 +3376,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdResolveImage2(VkCommandBuffer cb, cons
     d->CmdResolveImage2(cb, p);
     if (!Vk().VKDynamicRendering) return;
     VkImage ss = VK_NULL_HANDLE, ds = VK_NULL_HANDLE;
-    { std::lock_guard<std::shared_mutex> g(d->lock); ImageIsStereo(d, p->srcImage, &ss); if (ImageIsStereo(d, p->dstImage, &ds)) MarkSiblingWritten(d, p->dstImage); }
+    { std::shared_lock<std::shared_mutex> g(d->lock); ImageIsStereo(d, p->srcImage, &ss); if (ImageIsStereo(d, p->dstImage, &ds)) MarkSiblingWritten(d, p->dstImage); }
     if (!ds) return;
     VkResolveImageInfo2 c = *p;
     c.srcImage = ss ? ss : p->srcImage; c.dstImage = ds;
@@ -3406,7 +3406,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdClearColorImage(VkCommandBuffer cb, Vk
     DeviceData* d = FindDevice(cb);
     d->CmdClearColorImage(cb, img, l, c, n, r);
     VkImage s = VK_NULL_HANDLE;
-    { std::lock_guard<std::shared_mutex> g(d->lock); if (ImageIsStereo(d, img, &s)) MarkSiblingWritten(d, img); }
+    { std::shared_lock<std::shared_mutex> g(d->lock); if (ImageIsStereo(d, img, &s)) MarkSiblingWritten(d, img); }
     if (s) d->CmdClearColorImage(cb, s, l, c, n, r);
 }
 
@@ -3415,7 +3415,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdClearDepthStencilImage(VkCommandBuffer
     DeviceData* d = FindDevice(cb);
     d->CmdClearDepthStencilImage(cb, img, l, c, n, r);
     VkImage s = VK_NULL_HANDLE;
-    { std::lock_guard<std::shared_mutex> g(d->lock); if (ImageIsStereo(d, img, &s)) MarkSiblingWritten(d, img); }
+    { std::shared_lock<std::shared_mutex> g(d->lock); if (ImageIsStereo(d, img, &s)) MarkSiblingWritten(d, img); }
     if (s) d->CmdClearDepthStencilImage(cb, s, l, c, n, r);
 }
 
