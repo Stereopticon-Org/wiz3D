@@ -349,6 +349,30 @@ static void HookFactory(void* pRaw)
 static HRESULT WINAPI HookedCreateDXGIFactory(REFIID riid, void** ppFactory)
 {
     WriteLog("[D3d11Proxy] CreateDXGIFactory\n");
+    // 0.4.5: when a game asks for the plain DXGI 1.0 factory but the OS has
+    // DXGI 1.1 available, route through CreateDXGIFactory1 so the returned
+    // factory's devices support D3D11_RESOURCE_MISC_SHARED_KEYED_MUTEX. This
+    // matters for games asking for the legacy IDXGIFactory interface
+    // (Deus Ex: Human Revolution DC + several other older DX11 titles) and
+    // for wiz3D's own Katanga + Zondision shared-texture outputs, which
+    // depend on keyed-mutex resource sharing. IDXGIFactory1 derives from
+    // IDXGIFactory, so QueryInterface gives the caller the exact IID it
+    // asked for; on any failure we fall back to the legacy entry point.
+    if (g_pfnOrigCreateFactory1 && ppFactory)
+    {
+        IDXGIFactory1* pF1 = nullptr;
+        HRESULT hr1 = g_pfnOrigCreateFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&pF1));
+        if (SUCCEEDED(hr1) && pF1)
+        {
+            HRESULT hrQI = pF1->QueryInterface(riid, ppFactory);
+            pF1->Release();
+            if (SUCCEEDED(hrQI) && *ppFactory)
+            {
+                HookFactory(*ppFactory);
+                return S_OK;
+            }
+        }
+    }
     HRESULT hr = g_pfnOrigCreateFactory(riid, ppFactory);
     if (SUCCEEDED(hr) && ppFactory && *ppFactory)
         HookFactory(*ppFactory);
