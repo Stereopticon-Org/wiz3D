@@ -2088,11 +2088,16 @@ template <class F> static bool RightCompute(DeviceData* d, CmdState* s, F dispat
     }
     if (!seeds.empty())
     {
-        VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT };
-        d->CmdPipelineBarrier(s->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        // 0.4.5: narrow the write-back barrier from ALL_COMMANDS to COMPUTE_SHADER on both
+        // sides. These seeds move data between buffer twins used by compute dispatches only,
+        // so an ALL_COMMANDS drain was a full pipe flush on every seed batch (thousands per
+        // frame on heavy Vulkan titles; the reporter on issue #56 saw it manifest as nvlddmkm
+        // Event 153 bursts and GPU idle-wait at 93% util / 75W).
+        VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT };
+        d->CmdPipelineBarrier(s->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
         for (size_t i = 0; i < seeds.size(); ++i) d->CmdCopyBuffer(s->cb, redirects[i].from, redirects[i].to, 1, &seeds[i]);
-        VkMemoryBarrier mb2 = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
-        d->CmdPipelineBarrier(s->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb2, 0, nullptr, 0, nullptr);
+        VkMemoryBarrier mb2 = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT };
+        d->CmdPipelineBarrier(s->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb2, 0, nullptr, 0, nullptr);
     }
     const bool sets = BindComputeShadows(d, s, true);
     t_redirects.swap(redirects);
@@ -4231,7 +4236,21 @@ static void CopyMixedToSiblings(DeviceData* d, CmdState* s)
             b[i].image = i == 0 ? m.image : m.sibling;
             b[i].subresourceRange = m.range;
         }
-        d->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, b);
+        // 0.4.5: narrow mixed-pass sibling-copy barrier from ALL_COMMANDS to the real producer
+        // stages (colour attachment / depth / compute) and consumer stages (vertex / fragment /
+        // compute reads). ALL_COMMANDS forced a full pipeline drain per copy; at ~100 copies per
+        // frame on heavy titles this hit NVIDIA's command processor hard enough to fire bursts
+        // of nvlddmkm Event 153 driver faults (issue #56 echx9 report).
+        const VkPipelineStageFlags producerStages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                                                  | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+                                                  | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                                  | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        const VkPipelineStageFlags consumerStages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
+                                                  | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                                  | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                                                  | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                                                  | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+        d->CmdPipelineBarrier(cb, producerStages, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, b);
         std::vector<VkImageCopy> regions;
         for (uint32_t mip = 0; mip < m.range.levelCount; ++mip)
         {
@@ -4246,11 +4265,13 @@ static void CopyMixedToSiblings(DeviceData* d, CmdState* s)
         for (int i = 0; i < 2; ++i)
         {
             b[i].srcAccessMask = i == 0 ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_TRANSFER_WRITE_BIT;
-            b[i].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+            b[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
+                               | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                               | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
             b[i].oldLayout = b[i].newLayout;
             b[i].newLayout = m.layout;
         }
-        d->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 2, b);
+        d->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, consumerStages, 0, 0, nullptr, 0, nullptr, 2, b);
     }
     {
         std::lock_guard<std::shared_mutex> g(d->lock);

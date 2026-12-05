@@ -705,6 +705,34 @@ bool EnsureComputeScratch(DeviceData* d, OsdState* o, uint32_t w, uint32_t h, Vk
     return true;
 }
 
+// Side-by-side / top-and-bottom / Zondision: the swapchain image already holds both eyes
+// packed into the W x H space the composite produced; dispatching an OSD slot at a single
+// screen-space (x, y, w, h) would land it in one eye only, or straddling the eye split.
+// A per-eye layout places the slot inside each eye's half (scaled so each half's post-de-squash
+// pixel size matches the slot's natural size on glasses).
+struct EyeRect { int32_t x, y; int32_t w, h; };
+
+static int EyeRectsForMode(uint32_t dstW, uint32_t dstH, uint32_t outMode, EyeRect out[2])
+{
+    switch (outMode)
+    {
+    case 1:   // Half-SBS
+    case 2:   // Full-SBS
+    case 13:  // Zondision (rides Half-SBS on-screen)
+        out[0] = { 0,                      0, (int32_t)(dstW / 2u), (int32_t)dstH };
+        out[1] = { (int32_t)(dstW / 2u),   0, (int32_t)(dstW / 2u), (int32_t)dstH };
+        return 2;
+    case 3:   // Half-TAB
+    case 4:   // Full-TAB
+        out[0] = { 0, 0,                      (int32_t)dstW, (int32_t)(dstH / 2u) };
+        out[1] = { 0, (int32_t)(dstH / 2u),   (int32_t)dstW, (int32_t)(dstH / 2u) };
+        return 2;
+    default:  // Anaglyph / interleaved / checker / SR weave / mirror / 3DVision / Katanga: single-image composite
+        out[0] = { 0, 0, (int32_t)dstW, (int32_t)dstH };
+        return 1;
+    }
+}
+
 void DispatchSlotCompute(DeviceData* d, OsdState* o, VkCommandBuffer cb, const OsdSlot& s,
                          int32_t x, int32_t y, int32_t sw, int32_t sh, uint32_t dstW, uint32_t dstH)
 {
@@ -931,22 +959,41 @@ void OsdDrawCompute(DeviceData* d, VkCommandBuffer cb, VkImage dst, VkFormat for
     if (gInfo.FixNone16x9TextPosition)
         letterboxY = (std::max)(0.f, ((float)h - (float)w / (16.f / 9.f)) * 0.5f);
 
-    if (wantHelp)
+    // In SBS / TAB / Zondision, the swapchain image already holds both eyes packed into w x h.
+    // Dispatch each slot once per eye region, scaled proportionally so each eye gets a copy.
+    EyeRect eyes[2];
+    const int eyeCount = EyeRectsForMode(w, h, (uint32_t)gInfo.OutputMode, eyes);
+    for (int e = 0; e < eyeCount; ++e)
     {
-        const OsdSlot& s = o->slots[kHelp];
-        const int32_t dw = (int32_t)(std::min)(w > 40u ? w - 40u : (uint32_t)s.w, (uint32_t)s.w);
-        const int32_t dh = (int32_t)(std::min)(h > 40u ? h - 40u : (uint32_t)s.h, (uint32_t)s.h);
-        DispatchSlotCompute(d, o, cb, s, ((int32_t)w - dw) / 2, ((int32_t)h - dh) / 2, dw, dh, w, h);
-    }
-    if (wantStatus)
-    {
-        const OsdSlot& s = o->slots[kStatus];
-        DispatchSlotCompute(d, o, cb, s, 20 + (int32_t)barX, 20 + (int32_t)letterboxY, s.w, s.h, w, h);
-    }
-    if (wantFps)
-    {
-        const OsdSlot& s = o->slots[kFps];
-        DispatchSlotCompute(d, o, cb, s, (int32_t)w - 20 - (int32_t)barX - s.w, 20 + (int32_t)letterboxY, s.w, s.h, w, h);
+        const EyeRect& er = eyes[e];
+        // The slot's (x, sw) and (y, sh) are expressed in full-screen coords and are now mapped
+        // into the eye rect: an x of 20 in a 3840-wide canvas becomes 20 * (eyeW / w) in each half,
+        // and the slot width shrinks the same way. For single-image modes this is a no-op (eyeW = w).
+        const float sx = (float)er.w / (float)w, sy = (float)er.h / (float)h;
+
+        if (wantHelp)
+        {
+            const OsdSlot& s = o->slots[kHelp];
+            const int32_t dw = (int32_t)(std::min)(w > 40u ? w - 40u : (uint32_t)s.w, (uint32_t)s.w);
+            const int32_t dh = (int32_t)(std::min)(h > 40u ? h - 40u : (uint32_t)s.h, (uint32_t)s.h);
+            const int32_t rx = er.x + (int32_t)(((int32_t)w - dw) / 2 * sx);
+            const int32_t ry = er.y + (int32_t)(((int32_t)h - dh) / 2 * sy);
+            DispatchSlotCompute(d, o, cb, s, rx, ry, (int32_t)(dw * sx), (int32_t)(dh * sy), w, h);
+        }
+        if (wantStatus)
+        {
+            const OsdSlot& s = o->slots[kStatus];
+            const int32_t rx = er.x + (int32_t)((20 + barX) * sx);
+            const int32_t ry = er.y + (int32_t)((20 + letterboxY) * sy);
+            DispatchSlotCompute(d, o, cb, s, rx, ry, (int32_t)(s.w * sx), (int32_t)(s.h * sy), w, h);
+        }
+        if (wantFps)
+        {
+            const OsdSlot& s = o->slots[kFps];
+            const int32_t rx = er.x + (int32_t)(((int32_t)w - 20 - (int32_t)barX - s.w) * sx);
+            const int32_t ry = er.y + (int32_t)((20 + letterboxY) * sy);
+            DispatchSlotCompute(d, o, cb, s, rx, ry, (int32_t)(s.w * sx), (int32_t)(s.h * sy), w, h);
+        }
     }
 
     // scratch GENERAL -> TRANSFER_SRC, dst TRANSFER_SRC -> TRANSFER_DST
