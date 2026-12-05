@@ -147,7 +147,8 @@ bool ShiftFinderVK::Initialize(DeviceData* d, uint32_t swapW, uint32_t swapH, ui
         if (d->AllocateMemory(d->device, &mai, nullptr, &m_stagingMems[i]) != VK_SUCCESS) { ClearVK(); return false; }
         if (d->BindBufferMemory(d->device, m_stagingBufs[i], m_stagingMems[i], 0) != VK_SUCCESS) { ClearVK(); return false; }
         void* mapped = nullptr;
-        if (d->MapMemory(d->device, m_stagingMems[i], 0, slotSize, 0, &mapped) != VK_SUCCESS) { ClearVK(); return false; }
+        if (d->MapMemory(d->device, m_stagingMems[i], 0, slotSize, 0, &mapped) != VK_SUCCESS)
+        { Log("[autofocus] MapMemory on staging slot %u failed; AutoFocus will stay off\n", i); ClearVK(); return false; }
         m_mapped[i] = (uint8_t*)mapped;
     }
 

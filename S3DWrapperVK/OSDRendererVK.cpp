@@ -231,7 +231,8 @@ bool SlotCreate(DeviceData* d, OsdState* o, OsdSlot& s, int width, int height)
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, UINT32_MAX);
     if (mai.memoryTypeIndex == UINT32_MAX || d->AllocateMemory(d->device, &mai, nullptr, &s.stagingMemory) != VK_SUCCESS) return false;
     if (d->BindBufferMemory(d->device, s.staging, s.stagingMemory, 0) != VK_SUCCESS) return false;
-    if (d->MapMemory(d->device, s.stagingMemory, 0, VK_WHOLE_SIZE, 0, &s.mapped) != VK_SUCCESS) return false;
+    if (d->MapMemory(d->device, s.stagingMemory, 0, VK_WHOLE_SIZE, 0, &s.mapped) != VK_SUCCESS)
+    { Log("[osd] MapMemory on an OSD slot's staging buffer failed; OSD will stay off\n"); return false; }
 
     VkDescriptorSetAllocateInfo dai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
     dai.descriptorPool = o->pool;
@@ -471,8 +472,6 @@ bool WantStatus(const OsdState* o)
 // DX11's strip: "Conv" is the convergence shift, "Screen Plane" the zero-parallax depth 1/One_div_ZPS.
 // Hunt-mode override: when ShaderHunterVK is active the status strip shows the
 // HUNT state instead of the preset telemetry (mirrors OSDRenderer.cpp:664-698).
-// Single-line because the Vulkan OSD only owns one status slot in Stage 3;
-// Stage 4 can add a second slot for the Numpad help footer if we want it.
 void BuildStatusText(wchar_t* out, size_t cap)
 {
     const HunterState hShared = HunterGetState();

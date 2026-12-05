@@ -89,7 +89,8 @@ bool StereoParamsInit(DeviceData* d)
     if (d->AllocateMemory(d->device, &mai, nullptr, &d->stereoMemory) != VK_SUCCESS) return false;
     if (d->BindBufferMemory(d->device, d->stereoBuffer, d->stereoMemory, 0) != VK_SUCCESS) return false;
     void* p = nullptr;
-    if (d->MapMemory(d->device, d->stereoMemory, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS) return false;
+    if (d->MapMemory(d->device, d->stereoMemory, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS)
+    { Log("[stereo] MapMemory on the stereo-params UBO failed; eye shifts will stay zero\n"); return false; }
     d->stereoMapped = (float*)p;
     memset(p, 0, (size_t)bci.size);
 
@@ -122,7 +123,8 @@ bool StereoParamsInit(DeviceData* d)
         if (d->AllocateMemory(d->device, &cai, nullptr, &d->camCounterMemory) != VK_SUCCESS) return false;
         if (d->BindBufferMemory(d->device, d->camCounterBuffer, d->camCounterMemory, 0) != VK_SUCCESS) return false;
         void* cp = nullptr;
-        if (d->MapMemory(d->device, d->camCounterMemory, 0, VK_WHOLE_SIZE, 0, &cp) != VK_SUCCESS) return false;
+        if (d->MapMemory(d->device, d->camCounterMemory, 0, VK_WHOLE_SIZE, 0, &cp) != VK_SUCCESS)
+        { Log("[stereo] MapMemory on the FS-camera counter buffer failed; the counter will stay cold\n"); return false; }
         d->camCounters = (uint32_t*)cp;
         memset(cp, 0, 64);
         const VkDescriptorBufferInfo cbi = { d->camCounterBuffer, 0, 64 };

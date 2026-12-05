@@ -244,7 +244,10 @@ static void PresentOsdOnly(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint
     { const auto ql = FgQueueLock(); r = d->QueueSubmit(queue, 1, &si, sc.fences[idx]); }
     if (r != VK_SUCCESS)
     {
-        Log("OSD submit failed %d\n", r);
+        // 0.4.5: rate-limit so a post-DEVICE_LOST frame flood doesn't spam the log at 60 Hz.
+        static std::atomic<int> s_log{ 8 };
+        if (s_log.fetch_sub(1, std::memory_order_relaxed) > 0)
+            Log("OSD submit failed %d\n", r);
         // The fence was reset before submit but never scheduled; re-signal it with an empty submit so next frame's wait returns.
         const auto ql = FgQueueLock();
         d->QueueSubmit(queue, 0, nullptr, sc.fences[idx]);
@@ -456,7 +459,10 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
         { const auto ql = FgQueueLock(); r = d->QueueSubmit(queue, 1, &si, sc.fences[idx]); }
         if (r != VK_SUCCESS)
         {
-            Log("Composite submit failed %d\n", r);
+            // 0.4.5: rate-limit so a post-DEVICE_LOST frame flood doesn't spam the log at 60 Hz.
+            static std::atomic<int> s_log{ 8 };
+            if (s_log.fetch_sub(1, std::memory_order_relaxed) > 0)
+                Log("Composite submit failed %d\n", r);
             // The fence was reset before submit but never scheduled; re-signal it with an empty submit so next frame's wait returns.
             const auto ql = FgQueueLock();
             d->QueueSubmit(queue, 0, nullptr, sc.fences[idx]);

@@ -115,6 +115,10 @@ void LogFrameStats(DeviceData* d)
     Log("[frame %u] constants: inlineBlocks=%u (%u bytes) pushConst=%u (%u bytes) updateBuffer=%u (%u bytes) pushSets=%u\n",
         d->frames, d->statInlineBlocks, d->statInlineBytes, d->statPushConst, d->statPushConstBytes,
         d->statUpdateBuf, d->statUpdateBufBytes, d->statPushSets);
+    // 0.4.5: surface 0.4.4/0.4.5 counters that were being incremented but never printed.
+    if (d->statSkipStereoSwapped || d->statShaderObjectsCreated || d->statRtPipelines || d->statMvTwinDispatched)
+        Log("[frame %u] late-adds: skipStereoSwapped=%u shaderObjectsCreated=%u rtPipelines=%u mvTwinDispatched=%u\n",
+            d->frames, d->statSkipStereoSwapped, d->statShaderObjectsCreated, d->statRtPipelines, d->statMvTwinDispatched);
     if (Vk().VKBufferTwins)
     {
         std::lock_guard<std::shared_mutex> g(d->lock);
