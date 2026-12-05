@@ -139,3 +139,20 @@ in the folder you installed to. The game will load the real system DLLs again.
 - No stereo effect? Make sure EnableStereo="1" in the config XML
 - Wrong display mode? Change OutputMode or OutputMethodDll in the config XML
 - Game crashes? Remove the wrapper DLL from the game folder to disable
+
+
+## Licence + source
+
+wiz3D is distributed under the GNU Lesser General Public License v2.1.
+The full licence text is in `LICENSE.txt` at this release's root; the
+third-party attributions wiz3D ships with are in `THIRD_PARTY_NOTICES.txt`.
+
+Source code, modification history and the licence as applied to the
+wiz3D repository are at:
+
+    https://github.com/Stereopticon-Org/wiz3D
+
+This includes the LGPL requirement that recipients be able to see the
+Library's source and re-link against a modified version of it. The
+project inherits from the iZ3D Stereo Driver (MIT, see `LICENSE-iZ3D.txt`
+in the repository) and builds on it under LGPL-2.1.

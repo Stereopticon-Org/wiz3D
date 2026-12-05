@@ -17,6 +17,10 @@ iZ3D was a commercial product (~2002–2010) and one of the pioneers in modding 
 
 This project modernises that source code, replaces kernel-level hooks with a proxy DLL loader, and expands the scope to re-enable stereoscopic 3D in games that have native AMD HD3D and Nvidia 3D Vision support.
 
+### Licence
+
+wiz3D is distributed under the [GNU Lesser General Public License v2.1](LICENSE). The original iZ3D code inherited via [bo3b/iZ3D](https://github.com/bo3b/iZ3D) is MIT-licensed; its licence text ships alongside the LGPL as [`LICENSE-iZ3D.txt`](LICENSE-iZ3D.txt). Bundled third-party libraries are attributed in [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt). Modifications and the full project history live in this repository.
+
 ### Credits & Acknowledgements
 wiz3D stands on the shoulders of some incredible people and projects. Huge thanks to:
 - **Vadim and the original iZ3D development team**, for building the groundbreaking stereoscopic 3D wrapper that this project modernises, and for releasing it to the community.
