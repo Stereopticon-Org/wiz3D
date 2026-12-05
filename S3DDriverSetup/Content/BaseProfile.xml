@@ -465,6 +465,10 @@
 			<SkyScreenRead PixelShader="0x1DADD46D"/>
 		</VKShadGT>
 	</Profile>
+	<Profile Name="Gravity Rush Remastered">
+		<File Name="gravityrush-runtime.exe" />
+		<Engine Value="shadPS4"/>
+	</Profile>
 	<Profile Name="Disable driver">
 		<File AppName="iZ3D Control Center" Name="Control Center.exe" />
 		<File AppName="Windows Media Player" Name="wmplayer.exe" />
