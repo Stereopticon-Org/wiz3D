@@ -1,5 +1,5 @@
 THIRD-PARTY NOTICES
-WiZ3D v0.2.x
+WiZ3D v0.4.5
 ============================================================================
 
 WiZ3D makes use of the following third-party libraries. Their licenses and
@@ -490,6 +490,77 @@ Used in: S3DWrapperVK.dll (headers only, no linked code)
 Copyright (c) 2014-2024 The Khronos Group Inc.
 License: MIT. The full text is in
 ThirdPartyLibs/SPIRV-Headers_v1.6.1/LICENSE and LICENSES/.
+
+============================================================================
+15. DevIL (OpenIL) + ILU
+============================================================================
+https://openil.sourceforge.net/
+Version: 1.8.0
+
+Used in: S3DWrapperD3D9.dll, S3DWrapperD3D10.dll (image I/O for the stereo-
+screenshot path and the original iZ3D texture pipeline).
+
+Copyright (C) 2000-2017 by Denton Woods and contributors. All rights
+reserved. License: LGPL-2.1. The full text is in
+ThirdPartyLibs/DevIL_v1.8.0/COPYING (identical to the WiZ3D LICENSE at
+the repository root). ILU (the DevIL image library utility, linked as
+$(ILULib)) ships under the same LGPL-2.1 terms.
+
+Source distribution: https://sourceforge.net/projects/openil/files/DevIL/
+
+============================================================================
+16. libpng
+============================================================================
+http://www.libpng.org/pub/png/libpng.html
+Used in: S3DWrapperD3D9.dll, S3DWrapperD3D10.dll (pulled by DevIL for PNG
+image load/save in the screenshot path).
+
+License: the libpng license (PNG Reference Library License v2 / zlib-
+compatible). The full text ships with libpng's source and is permissive:
+use, modify and redistribute freely with attribution.
+
+============================================================================
+17. libjpeg
+============================================================================
+https://www.ijg.org/
+Used in: S3DWrapperD3D9.dll, S3DWrapperD3D10.dll (pulled by DevIL for JPEG
+image load/save in the screenshot path).
+
+License: the Independent JPEG Group (IJG) license. The full text ships
+with libjpeg's source and is permissive. Credit: "this software is based
+in part on the work of the Independent JPEG Group."
+
+============================================================================
+18. Apache Xerces-C++
+============================================================================
+https://xerces.apache.org/xerces-c/
+Version: 3.3.0
+
+Used in: S3DWrapperD3D9.dll, S3DWrapperD3D10.dll (XML parser for a subset
+of the iZ3D-era configuration + diagnostics paths; wiz3D's live profile
+reader is TinyXML / ticpp, entry 2).
+
+Copyright The Apache Software Foundation. License: Apache License,
+Version 2.0. The full text is in
+ThirdPartyLibs/xerces-c_v3.3.0/LICENSE.
+
+Apache-2.0 attribution notice (required by section 4(b)):
+
+   This product includes software developed by
+   The Apache Software Foundation (http://www.apache.org/).
+   Portions of this software use the Apache Xerces-C++ XML parser.
+
+============================================================================
+19. JsonCpp
+============================================================================
+https://github.com/open-source-parsers/jsoncpp
+
+Used in: jsoncpp.dll (shipped alongside ZimoAdapter.dll in the Stereo-
+Injector release's Zondision backend path; supplied by Zondision's SDK,
+not compiled from wiz3D sources).
+
+Copyright (c) 2007-2010 Baptiste Lepilleur and The JsonCpp Authors.
+License: MIT. The full text ships with jsoncpp's source.
 
 ============================================================================
 
