@@ -180,7 +180,14 @@ void Device10Proxy::ApplySnapshotRightCBs10(const DrawSnapshot10& snap)
         ID3D10Buffer* sibling = b->RightCopy(0);
         if (!sibling) continue;
 
-        if (b->NeedsRightEdit(0, eyeShift, conv))
+        // 0.4.5 task #30: pick the drawing shader's CRC off the snapshot so a
+        // CB shared across two shaders doesn't bind the first shader's edited
+        // bytes under the second shader's draw.
+        const ShaderAnalysis11Result* stageInfo =
+            e.stage == ST10_VS ? snap.vsInfo : e.stage == ST10_PS ? snap.psInfo : nullptr;
+        const DWORD stageCrc = stageInfo ? stageInfo->crc32 : 0;
+
+        if (b->NeedsRightEdit(0, eyeShift, conv, stageCrc))
         {
             m_editScratch10.assign(b->Shadow().begin(), b->Shadow().end());
             // Apply projection-matrix eye-shift heuristic (same as Option B
@@ -205,7 +212,7 @@ void Device10Proxy::ApplySnapshotRightCBs10(const DrawSnapshot10& snap)
                                       static_cast<UINT>(m_editScratch10.size()),
                                       0);
             b->NoteRightWrite();
-            b->MarkRightEdited(0, eyeShift, conv);
+            b->MarkRightEdited(0, eyeShift, conv, stageCrc);
         }
 
         ID3D10Buffer* bufs[1] = { sibling };
@@ -257,7 +264,8 @@ void Device10Proxy::EditRightCBs10()
             ID3D10Buffer* sibling = b->RightCopy(0);
             if (!sibling) continue;
 
-            if (b->NeedsRightEdit(0, eyeShift, conv))
+            // 0.4.5 task #30: key by this stage's shader CRC, mirroring DX11.
+            if (b->NeedsRightEdit(0, eyeShift, conv, info->crc32))
             {
                 m_editScratch10.assign(b->Shadow().begin(), b->Shadow().end());
                 // Features would hook in here on the DX11 side; cycle 2 only
@@ -290,7 +298,7 @@ void Device10Proxy::EditRightCBs10()
                                           static_cast<UINT>(m_editScratch10.size()),
                                           0);
                 b->NoteRightWrite();
-                b->MarkRightEdited(0, eyeShift, conv);
+                b->MarkRightEdited(0, eyeShift, conv, info->crc32);
             }
 
             // Bind the right sibling for the right-eye draw.

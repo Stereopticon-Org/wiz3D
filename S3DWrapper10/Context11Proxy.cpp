@@ -588,7 +588,9 @@ void Context11Proxy::EditRightCBs(bool compute)
             if (!b || !b->GetRealRight() || b->Shadow().empty()) continue;
             ID3D11Buffer* copy = b->RightCopy(v);
             if (!copy) continue;
-            if (b->NeedsRightEdit(v, eyeShift, conv))
+            // 0.4.5 task #30: key the per-CB edit cache by the drawing shader's CRC
+            // so two shaders sharing a CB don't inherit each other's edited bytes.
+            if (b->NeedsRightEdit(v, eyeShift, conv, info->crc32))
             {
                 if (aspect < 0) aspect = OutputAtPresentAspect(compute) ? 1 : 0;
                 if (!aspect) return;
@@ -601,7 +603,7 @@ void Context11Proxy::EditRightCBs(bool compute)
                 m_editShader = nullptr;
                 // The moved copy holds only what is written here, so it is written edited or not.
                 if (edited || v) WriteRightConstants(b, m_editScratch.data(), m_editScratch.size(), v);
-                if (!m_editRetry) b->MarkRightEdited(v, eyeShift, conv);
+                if (!m_editRetry) b->MarkRightEdited(v, eyeShift, conv, info->crc32);
             }
             if (v) BindRightCB(stages[s], slot, copy);
         }

@@ -139,15 +139,17 @@ public:
     void NoteRightWrite() { ++m_rightSeq; }
     // The features' edit of a right copy (Device10Proxy::EditRightCBs when
     // Cycle 2 lands) was made from these bytes + settings.
-    bool NeedsRightEdit(int v, float eyeShift, float conv) const
+    // 0.4.5 task #30: `crc` discriminates which shader last wrote this CB.
+    // See Buffer11Proxy.h for the full rationale.
+    bool NeedsRightEdit(int v, float eyeShift, float conv, DWORD crc) const
     {
         const EditKey& k = m_edit[v & 1];
-        return k.write != m_writeSeq || k.right != CopySeq(v) || k.shift != eyeShift || k.conv != conv;
+        return k.write != m_writeSeq || k.right != CopySeq(v) || k.shift != eyeShift || k.conv != conv || k.crc != crc;
     }
-    void MarkRightEdited(int v, float eyeShift, float conv)
+    void MarkRightEdited(int v, float eyeShift, float conv, DWORD crc)
     {
         EditKey& k = m_edit[v & 1];
-        k.write = m_writeSeq; k.right = CopySeq(v); k.shift = eyeShift; k.conv = conv;
+        k.write = m_writeSeq; k.right = CopySeq(v); k.shift = eyeShift; k.conv = conv; k.crc = crc;
     }
     void NoteMovedWrite() { ++m_movedSeq; }
 
@@ -195,7 +197,7 @@ private:
     std::bitset<256>           m_lightRegs;
     std::bitset<256>           m_cameraRegs;
 
-    struct EditKey { unsigned write = ~0u, right = ~0u; float shift = 0.f, conv = 0.f; };
+    struct EditKey { unsigned write = ~0u, right = ~0u; float shift = 0.f, conv = 0.f; DWORD crc = 0; };
     EditKey        m_edit[2];
     unsigned       CopySeq(int v) const { return (v & 1) ? m_movedSeq : m_rightSeq; }
 };
