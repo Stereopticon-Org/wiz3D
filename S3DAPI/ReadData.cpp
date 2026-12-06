@@ -178,12 +178,14 @@ void ReadProfilePart1Data( TiXmlNode* node, bool print = true )
 			DEBUG_MESSAGE(_T("%s"), common::utils::to_unicode_simple(printer.CStr()).c_str() );
 		}
 #endif
-		XmlValue pValItems[] = 
+		XmlValue pValItems[] =
 		{
 			DECLARE_IVALUE(RouterType),
 			DECLARE_BVALUE(EnableStereo),
 			DECLARE_BVALUE(DisableD3D10Driver),
-			DECLARE_BVALUE(AlternativeSetFullscreenStateOrder),	
+			DECLARE_BVALUE(AlternativeSetFullscreenStateOrder),
+			// 0.5.1 Vulkan implicit-layer auto-registration (opt-in).
+			DECLARE_BVALUE(EnableAutoImplicitLayer),
 		};
 
 		for( TiXmlElement* itemElement = node->FirstChildElement(); itemElement; itemElement = itemElement->NextSiblingElement() )
@@ -1081,7 +1083,7 @@ static void ReadFeatureEntry( TiXmlElement* itemElement )
 	// Read elsewhere: the profile match, ReadProfilePart1Data, ReadInputData, the engine include, the config's GlobalSettings.
 	static const char* const kReadElsewhere[] = { "File", "Engine", "Presets", "RouterType", "EnableStereo", "DisableD3D10Driver",
 		"AlternativeSetFullscreenStateOrder", "RenewHookMode", "DontLockMouse", "ShowWizardAtStartup", "SwapEyes",
-		"LaserSightEnable", "StereoActive" };
+		"LaserSightEnable", "StereoActive", "EnableAutoImplicitLayer" };
 	for (int i = 0; i < _countof(kReadElsewhere); i++)
 		if ( strcmp( itemElement->Value(), kReadElsewhere[i] ) == 0 )
 			return;

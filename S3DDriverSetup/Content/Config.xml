@@ -207,6 +207,16 @@
 		<EnableStereo Value="1"/>
 		<!-- endif -->
 		<DisableD3D10Driver Value="0"/>
+		<!-- 0.5.1: When 1, wiz3D registers itself as a per-user Vulkan implicit
+		     layer the first time a profile-matched game loads it. From then on,
+		     every Vulkan app the user runs picks up the layer automatically,
+		     without a vulkan-1.dll proxy in the game folder or a launch script
+		     setting VK_ADD_LAYER_PATH and VK_LOADER_LAYERS_ENABLE by hand.
+		     This fixes the UX for native-port hosts (Longshot, RPCS3, KytyPS5,
+		     Triforce) that load vulkan-1.dll only from the Windows folder.
+		     HKCU scope (no admin, this user only). Default 0 until the
+		     passthrough-for-unknown-exe safety net lands; turn 1 to test. -->
+		<EnableAutoImplicitLayer Value="0"/>
 		<AlternativeSetFullscreenStateOrder Value="0"/>
 
 		<ShowFPS Value="0"/>

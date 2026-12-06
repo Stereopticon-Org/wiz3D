@@ -225,6 +225,7 @@
     <ClCompile Include="Logging.cpp" />
     <ClCompile Include="MiniDump.cpp" />
     <ClCompile Include="ReadData.cpp" />
+    <ClCompile Include="VulkanImplicitLayer.cpp" />
     <ClCompile Include="S3DAPI.cpp" />
     <ClCompile Include="ScalingAgent.cpp" />
     <ClCompile Include="ScalingHook.cpp" />
@@ -264,6 +265,7 @@
     <ClInclude Include="Logging.h" />
     <ClInclude Include="MiniDump.h" />
     <ClInclude Include="ReadData.h" />
+    <ClInclude Include="VulkanImplicitLayer.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="S3DAPI.h" />
     <ClInclude Include="S3DMatrix.h" />

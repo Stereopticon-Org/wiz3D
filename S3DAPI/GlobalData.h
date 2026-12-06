@@ -488,11 +488,20 @@ public:
 	bool		DisableGammaApplying;
 	TCHAR       Language[40];
 
-	// profile data   
+	// profile data
 	DWORD		RouterType;
 	bool		DisableD3D10Driver;
 	bool		EnableStereo;
 	bool		AlternativeSetFullscreenStateOrder;
+
+	// 0.5.1 Vulkan implicit-layer auto-registration. When 1, the Vulkan
+	// wrapper writes one HKCU value naming its layer JSON on first run of
+	// a profile-matched game, so native-port Vulkan hosts (Longshot,
+	// RPCS3, KytyPS5, Triforce) load the layer automatically without a
+	// vulkan-1.dll proxy or launch script. HKCU scope, no admin. See
+	// S3DAPI/VulkanImplicitLayer.h for mechanism. Default 0 until the
+	// passthrough-for-unknown-exe safety net ships.
+	bool		EnableAutoImplicitLayer;
 
 	bool		ShowFPS;
 	// Tri-state in 0.4.0 (was a bool). 0 = fully off (no strip, no popup),
@@ -634,6 +643,7 @@ public:
 		bMatchedInBase      = false;  // flipped true in ReadProfilesRouterType on real BaseProfile.xml match
 		bMatchedInCommunity = false;  // flipped true when CommunityProfile.xml match (only attempted if Base didn't)
 		bMatchedInUser      = false;  // flipped true when UserProfile.xml match (always attempted; can override Base)
+		EnableAutoImplicitLayer = false;  // 0.5.1: opt-in. Flipped by wiz3D_Config.xml <EnableAutoImplicitLayer Value="1"/>
 
 		_tcscpy_s<40>(Language, _T("English") );
 
