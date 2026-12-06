@@ -45,6 +45,39 @@ VK_ADD_LAYER_PATH=<folder holding VK_LAYER_wiz3D_stereo.json>
 VK_LOADER_LAYERS_ENABLE=VK_LAYER_wiz3D_stereo
 ```
 
+### No-proxy launch recipe (generic)
+
+Use this for any game whose host loads `vulkan-1.dll` only from the Windows folder, or refuses a local one. Per-host variations (an extra env var, a different folder layout) are called out below; the shape is the same.
+
+1. Make a `wiz3D\` folder next to the game's `.exe`.
+2. Copy everything from `Stereo-Injector/Vulkan/64-bit/` into it **except `vulkan-1.dll`**.
+3. Save this next to the game's `.exe` as `<GameName>_3D.cmd` and always start the game through it (not through the `.exe` directly):
+
+   ```bat
+   @echo off
+   cd /d "%~dp0"
+   set "VK_ADD_LAYER_PATH=%~dp0wiz3D\"
+   set "VK_LOADER_LAYERS_ENABLE=VK_LAYER_wiz3D_stereo"
+   start "" "%~dp0<GameName>.exe" %*
+   ```
+
+Replace `<GameName>` with the actual exe name. On a host that uses a `launch.json`-style environment block instead of a batch file (KytyPS5), put `VK_ADD_LAYER_PATH` and `VK_LOADER_LAYERS_ENABLE` there instead: see [Demon's Souls](#demons-souls-kytyps5).
+
+### Troubleshooting: layer loads but no 3D
+
+If `wiz3D_Logs\S3DWrapperVK.log` opens with a line like:
+
+```
+Stereo disabled (passthrough): EnableStereo=0 (needs 1), RouterType=2 (needs 0), ...
+```
+
+the `wiz3D_Config.xml` sitting next to the layer is a stale one from another wiz3D wrapper (the 3D Vision Direct one ships with `RouterType=2`, for example). The Vulkan build needs `EnableStereo=1` and `RouterType=0`. Fix either way:
+
+- Delete `wiz3D\wiz3D_Config.xml` and copy a fresh one from `Stereo-Injector/Vulkan/64-bit/` in the release zip.
+- Or open `wiz3D\wiz3D_Config.xml` and set `<EnableStereo Value="1"/>` and `<RouterType Value="0"/>`.
+
+Then relaunch via the `.cmd`.
+
 ## Output, hotkeys and the on-screen display
 
 - **Output modes:** `SRWeave` and `HalfSBS` (`OutputMode` in `wiz3D_Config.xml`). Any other mode is presented as half side-by-side, and the log says so.
@@ -188,6 +221,8 @@ set "VK_ADD_LAYER_PATH=%~dp0wiz3D\"
 set "VK_LOADER_LAYERS_ENABLE=VK_LAYER_wiz3D_stereo"
 start "" "%~dp0Longshot.exe" %*
 ```
+
+**Build note:** the game exe is `Longshot.exe` (capital L). Older Longshot builds used `longshot-game.exe`; `BaseProfile.xml` ships `Longshot.exe` under the Lichii profile from 0.5.1 onward — on an older zip, change `<File Name="longshot-game.exe" />` to `<File Name="Longshot.exe" />` yourself.
 
 ### What the variables do
 
