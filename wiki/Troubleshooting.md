@@ -50,6 +50,40 @@ Software cursors (ones drawn as part of the scene by the game itself) are per-ga
 - OSD shows but no depth → `<StereoActive Value="0"/>` somewhere; press Numpad *.
 - OSD shows, stereo on, but both eyes look identical → some engines bypass the standard constant-buffer layout. This is where per-game ShaderFixes / the DX11 Feature Engine come in.
 
+## Vulkan game shows no 3D (layer not loading)
+
+Symptom: a Vulkan game runs completely flat. No wiz3D OSD at all. Katanga stays on its demo slideshow. VRScreenCap sees only mono. Every sign is that wiz3D never engaged.
+
+The most common cause is **process elevation + the Vulkan loader's security model**. The Vulkan loader reads implicit layers from two places:
+
+- `HKCU\Software\Khronos\Vulkan\ImplicitLayers` (per-user, no admin needed to write; wiz3D's default location for non-elevated processes).
+- `HKLM\Software\Khronos\Vulkan\ImplicitLayers` (machine-wide, admin needed to write; wiz3D writes here when the current process is elevated).
+
+**When the game process is elevated, the Vulkan loader ignores HKCU and only reads HKLM.** A process is elevated in any of these cases:
+
+- You right-clicked and picked "Run as administrator"
+- The game's `.exe` has "Run this program as an administrator" set in Compatibility properties
+- Steam itself is launched elevated (child processes inherit)
+- **UAC is off** on an administrator account (every process effectively runs with an elevated token in that case)
+
+The last one is the surprise. A user who disables UAC thinking it will reduce friction ends up breaking HKCU implicit layers for every Vulkan game they launch.
+
+**Fix on wiz3D 0.5.2 and later**: wiz3D now auto-detects elevation at layer-load time and registers in HKLM instead, so the loader will find it. You should not have to do anything manually - just launch the game once with the new build and stereo will engage. A `[wiz3D]` line in DebugView reports the path chosen (see below).
+
+**Fix on wiz3D 0.5.1 and earlier**: pick one:
+
+1. Turn UAC back on (Windows Settings → "Change User Account Control settings" → default position "Notify me only when apps try to make changes"), then restart Windows. Launch the game normally.
+2. Remove the "Run as administrator" compatibility flag from both the game EXE and from Steam.
+3. Install the no-proxy vulkan-1.dll setup (see [API-Vulkan](API-Vulkan#install-path)): put the wiz3D `vulkan-1.dll` proxy next to the game's `.exe`. That path doesn't go through the registry at all and works regardless of elevation.
+
+**Diagnosis**: run DebugView (SysInternals) while the game launches. On 0.5.2+ wiz3D writes one of:
+
+- `[wiz3D] Vulkan implicit layer: vulkan-1.dll proxy already next to game EXE; no registry write needed.`
+- `[wiz3D] Vulkan implicit layer: process is elevated. … registering in HKLM instead so the layer actually loads.`
+- `[wiz3D] Vulkan implicit layer: registering in HKCU (non-elevated, per-user, no admin needed).`
+
+If you see **no `[wiz3D]` line at all**, our layer never loaded. Check that the game actually uses Vulkan (some titles support both DX11 and Vulkan and default to DX11), and check that the game's EXE name matches a profile in `BaseProfile.xml` or you have your own `UserProfile.xml` entry for it.
+
 ## HD3D or 3D Vision Direct doesn't engage
 
 - Check `NativeProfile.xml` (next to the game exe) has a matching `<Profile Name="GameExeName.exe">` entry with the right `NativePath`.
