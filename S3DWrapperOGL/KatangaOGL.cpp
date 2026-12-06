@@ -263,6 +263,10 @@ bool KatangaOGL_Render(KatangaOGLContext* c,
     const GLint halfW = (GLint)(c->sbsW / 2u);
     const GLint fullH = (GLint)(c->sbsH);
 
+    // Compose the SBS intermediate as left-on-left / right-on-right. The
+    // bo3b cross-eyed swap is applied centrally in KatangaProducer::PublishFrame
+    // when copying our intermediate into Katanga's shared texture, so DX10 /
+    // DX11 / OGL all emit the same convention.
     const unsigned int srcLeft  = swapEyes ? rightTexId : leftTexId;
     const unsigned int srcRight = swapEyes ? leftTexId  : rightTexId;
 

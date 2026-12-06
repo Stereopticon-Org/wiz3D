@@ -159,10 +159,23 @@ bool KatangaProducer::PublishFrame(ID3D11DeviceContext* ctx, ID3D11Texture2D* wi
     ScopedKatangaMutex guard(m_SetupMutex);
     if (!guard.Acquired()) return false;
 
-    // Full-resource copy of the wrapper's wide-SBS composite into the
-    // shared texture Katanga reads from. Format + dims must match -- the
-    // wrapper is responsible for creating its composite at GetSbs{W,H,Format}.
-    ctx->CopyResource(m_SharedTex, wideSbsSrc);
+    // bo3b's Katanga protocol is cross-eyed: right-eye in the left half of
+    // the shared texture, left-eye in the right half. See bo3b/Katanga's
+    // InProc_DX11.cpp lines 294-300 (direct-mode) and the top-of-file
+    // comment "we need to swap eyes for Unity". Our DX10/DX11/OGL wrappers
+    // compose the intermediate as left-on-left; the half-swap is applied
+    // here so every consumer sees the bo3b layout.
+    //
+    // The wrapper's SwapEyes hotkey toggles the composition upstream, so a
+    // user who wants parallel SBS (for VRScreenCap et al.) sets SwapEyes=1
+    // and the net effect after this swap is left-on-left on the shared tex.
+    const UINT halfW = m_SbsWidth / 2;
+    D3D11_BOX srcLeftHalf  = { 0,     0, 0, halfW,       m_SbsHeight, 1 };
+    D3D11_BOX srcRightHalf = { halfW, 0, 0, m_SbsWidth,  m_SbsHeight, 1 };
+    // left half of src -> right half of dst
+    ctx->CopySubresourceRegion(m_SharedTex, 0, halfW, 0, 0, wideSbsSrc, 0, &srcLeftHalf);
+    // right half of src -> left half of dst
+    ctx->CopySubresourceRegion(m_SharedTex, 0, 0,     0, 0, wideSbsSrc, 0, &srcRightHalf);
     return true;
 }
 

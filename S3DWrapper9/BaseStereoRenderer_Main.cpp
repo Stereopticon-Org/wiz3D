@@ -167,7 +167,20 @@ HRESULT CBaseStereoRenderer::DoPresent( CBaseSwapChain* pSwapChain, HWND hDestWi
 			{
 				D3DSURFACE_DESC bbd = {};
 				leftRT->GetDesc(&bbd);
-				g_KatangaDX9.OnBackbufferReady(realDev, bbd.Width, bbd.Height, bbd.Format);
+				if (g_KatangaDX9.OnBackbufferReady(realDev, bbd.Width, bbd.Height, bbd.Format))
+				{
+					// Always-on telemetry: lets a user with DebugView capture what
+					// wiz3D is shipping without needing a debug build. Reports BB
+					// format, SBS dims, swap state and eye convention; helps
+					// separate per-consumer symptoms (Katanga.exe vs VRScreenCap).
+					char zLine[256];
+					sprintf_s(zLine, sizeof(zLine),
+						"[wiz3D] Katanga[DX9]: ready bb_fmt=%d sbs=%ux%u swap_eyes=%d convention=%s\n",
+						(int)bbd.Format, bbd.Width * 2u, bbd.Height,
+						gInfo.Input.SwapEyes ? 1 : 0,
+						gInfo.Input.SwapEyes ? "parallel" : "bo3b-cross-eyed");
+					OutputDebugStringA(zLine);
+				}
 			}
 			g_KatangaDX9.PublishFrame(realDev, leftRT, rightRT, gInfo.Input.SwapEyes != 0);
 		}

@@ -1239,8 +1239,15 @@ bool SwapChain11Proxy::RunKatanga(ID3D11DeviceContext* ctx)
     if (s_logged < 3)
     {
         ++s_logged;
-        DDILog("SwapChain11Proxy::RunKatanga: published SBS %ux%u -> Katanga shared tex (BB %ux%u)\n",
-               m_katangaSBSW, m_katangaSBSH, m_bbWidth, m_bbHeight);
+        // Telemetry: exact format + eye convention we're shipping. Helps
+        // separate per-consumer symptom reports (Katanga.exe vs VRScreenCap
+        // vs WibbleWobble) from genuine bugs. See Shared/KatangaProducer.cpp
+        // PublishFrame for the half-swap convention applied below.
+        DDILog("SwapChain11Proxy::RunKatanga: published SBS %ux%u fmt=%d (BB %ux%u fmt=%d) swap_eyes=%d convention=%s\n",
+               m_katangaSBSW, m_katangaSBSH, (int)m_katangaSBSFmt,
+               m_bbWidth, m_bbHeight, (int)m_bbFormat,
+               gInfo.Input.SwapEyes ? 1 : 0,
+               gInfo.Input.SwapEyes ? "parallel" : "bo3b-cross-eyed");
     }
     return true;
 }

@@ -233,7 +233,13 @@ bool EnsureReady(DeviceData* d, uint32_t gameW, uint32_t gameH, VkFormat scForma
     s.sbsH = sbsH;
     s.sbsFormat = fmt;
     s.ready = true;
-    Log("Katanga: ready -- %ux%u SBS, fmt=%d, kmt=0x%08X\n", sbsW, sbsH, (int)fmt, publish);
+    // Telemetry: wrapper, bb_fmt, stripped fmt, SBS dims, swap state, eye convention, published handle.
+    // Helps separate per-consumer symptom reports (Katanga.exe vs VRScreenCap vs WibbleWobble vs StereoShutter).
+    Log("Katanga[VK]: ready bb_fmt=%d stripped_fmt=%d sbs=%ux%u swap_eyes=%d convention=%s kmt=0x%08X\n",
+        (int)scFormat, (int)fmt, sbsW, sbsH,
+        gInfo.Input.SwapEyes ? 1 : 0,
+        gInfo.Input.SwapEyes ? "parallel" : "bo3b-cross-eyed",
+        publish);
     return true;
 }
 
@@ -253,9 +259,15 @@ bool KatangaFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t idx,
 
     KatangaState& s = State();
 
-    // SwapEyes handled C++-level, matching 3D Vision + the fragment fallback.
-    VkImage lsrc = left;
-    VkImage rsrc = gInfo.Input.StereoActive ? right : left;
+    // bo3b's Katanga protocol is cross-eyed: right-eye lands in the left
+    // half of the shared image, left-eye in the right half. See
+    // InProc_DX11.cpp lines 294-300 and the top-of-file comment "we need
+    // to swap eyes for Unity". lsrc/rsrc name the SBS *halves* we're
+    // writing into, not the source eyes, so lsrc feeds x=0 and rsrc
+    // feeds x=w. SwapEyes=1 reverts to parallel SBS for consumers
+    // (VRScreenCap et al.) that expect left-on-left.
+    VkImage lsrc = gInfo.Input.StereoActive ? right : left;  // left half gets right eye
+    VkImage rsrc = left;                                      // right half gets left eye
     if (gInfo.Input.SwapEyes && gInfo.Input.StereoActive) { VkImage t = lsrc; lsrc = rsrc; rsrc = t; }
 
     // Wait for Katanga to let us overwrite its shared texture.
