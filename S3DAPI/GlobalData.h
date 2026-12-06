@@ -643,7 +643,7 @@ public:
 		bMatchedInBase      = false;  // flipped true in ReadProfilesRouterType on real BaseProfile.xml match
 		bMatchedInCommunity = false;  // flipped true when CommunityProfile.xml match (only attempted if Base didn't)
 		bMatchedInUser      = false;  // flipped true when UserProfile.xml match (always attempted; can override Base)
-		EnableAutoImplicitLayer = false;  // 0.5.1: opt-in. Flipped by wiz3D_Config.xml <EnableAutoImplicitLayer Value="1"/>
+		EnableAutoImplicitLayer = true;   // 0.5.1: on by default. Vulkan layer only activates for profile-matched exes when this is true, so unprofiled Vulkan apps pass through unchanged. Flip to 0 in wiz3D_Config.xml to opt out.
 
 		_tcscpy_s<40>(Language, _T("English") );
 

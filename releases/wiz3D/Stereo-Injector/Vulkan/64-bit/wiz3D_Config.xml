@@ -214,9 +214,12 @@
 		     setting VK_ADD_LAYER_PATH and VK_LOADER_LAYERS_ENABLE by hand.
 		     This fixes the UX for native-port hosts (Longshot, RPCS3, KytyPS5,
 		     Triforce) that load vulkan-1.dll only from the Windows folder.
-		     HKCU scope (no admin, this user only). Default 0 until the
-		     passthrough-for-unknown-exe safety net lands; turn 1 to test. -->
-		<EnableAutoImplicitLayer Value="0"/>
+		     HKCU scope (no admin, this user only). Safety: the layer only does
+		     stereo work for profile-matched games when this is on -- Vulkan
+		     apps without a BaseProfile.xml / UserProfile.xml entry run as
+		     passthrough, so turning this on is safe for all your Vulkan apps.
+		     Set 0 to opt out. -->
+		<EnableAutoImplicitLayer Value="1"/>
 		<AlternativeSetFullscreenStateOrder Value="0"/>
 
 		<ShowFPS Value="0"/>

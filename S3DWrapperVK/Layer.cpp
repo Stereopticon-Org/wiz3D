@@ -643,7 +643,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateDevice(
     const bool enableOk = gInfo.EnableStereo;
     const bool routerOk = gInfo.RouterType == 0;
     const bool setsOk = d->props.limits.maxBoundDescriptorSets > kStereoSet;
-    const bool paramsOk = enableOk && routerOk && setsOk && StereoParamsInit(d);
+    // 0.5.1 Phase 2 (implicit-layer safety): when auto-registered as a
+    // system-wide implicit layer, we load into every Vulkan app the user
+    // runs. Without a profile match we have no idea whether this is a
+    // game the user wants stereo for, so we passthrough unchanged
+    // (stereoEnabled stays false, no shader shift, no image mirrors, no
+    // right-eye replays). Explicit loads (vulkan-1.dll proxy next to the
+    // game or VK_LOADER_LAYERS_ENABLE) still get the historical drop-in
+    // behaviour for unprofiled games -- turning the knob off keeps the
+    // old semantics.
+    const bool profileOk = !gInfo.EnableAutoImplicitLayer ||
+        gInfo.bMatchedInBase || gInfo.bMatchedInUser;
+    const bool paramsOk = enableOk && routerOk && setsOk && profileOk && StereoParamsInit(d);
     d->stereoEnabled = paramsOk;
     if (d->stereoEnabled) ConstantsInit(d);
     if (d->stereoEnabled) TilesInit(d);
@@ -677,10 +688,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateDevice(
     if (d->stereoEnabled)
         Log("Stereo ENABLED, DetectInverseMatrix=%d\n", (int)gInfo.DetectInverseMatrix);
     else
-        Log("Stereo disabled (passthrough): EnableStereo=%d (needs 1), RouterType=%d (needs 0), maxBoundDescriptorSets=%u (needs > %u), StereoParamsInit=%s\n",
+        Log("Stereo disabled (passthrough): EnableStereo=%d (needs 1), RouterType=%d (needs 0), maxBoundDescriptorSets=%u (needs > %u), profileMatched=%d (needed when EnableAutoImplicitLayer=1), StereoParamsInit=%s\n",
             (int)gInfo.EnableStereo,
             (int)gInfo.RouterType, d->props.limits.maxBoundDescriptorSets, kStereoSet,
-            !enableOk || !routerOk || !setsOk ? "not attempted" : "FAILED");
+            (int)(gInfo.bMatchedInBase || gInfo.bMatchedInUser),
+            !enableOk || !routerOk || !setsOk || !profileOk ? "not attempted" : "FAILED");
     return r;
 }
 

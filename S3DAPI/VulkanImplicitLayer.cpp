@@ -16,9 +16,20 @@ namespace {
 
 // Resolves the directory containing the currently-loaded S3DAPI.dll by
 // asking Windows for the module that owns this very function pointer.
-// The layer JSON ships next to S3DAPI.dll in every wiz3D release zip,
-// so the game folder's absolute path to VK_LAYER_wiz3D_stereo.json is
-// <this dir>\VK_LAYER_wiz3D_stereo.json.
+// Called from any wrapper (VK layer, DX9, DX10/11, HD3D, OGL, NDM) --
+// returns the absolute path to VK_LAYER_wiz3D_stereo.json if we can find
+// it, by searching a short list of relative locations:
+//
+//   1. Next to S3DAPI.dll itself (how the Vulkan release ships).
+//   2. ../../Vulkan/64-bit/ relative to S3DAPI.dll (how the full
+//      release zip's Stereo-Injector tree lays out the sibling folders
+//      -- e.g., called from Stereo-Injector/DX9/64-bit/S3DAPI.dll with
+//      the VK files at Stereo-Injector/Vulkan/64-bit/).
+//   3. ../Vulkan/64-bit/ (for HD3D/<arch>/ sibling layouts).
+//
+// Returns true and fills `out` with the first path that exists on disk.
+// Returns false if none of them do -- the caller then skips registration
+// quietly.
 bool GetLayerJsonPath(wchar_t out[MAX_PATH])
 {
 	HMODULE self = nullptr;
@@ -32,11 +43,27 @@ bool GetLayerJsonPath(wchar_t out[MAX_PATH])
 	wchar_t dllPath[MAX_PATH];
 	DWORD n = GetModuleFileNameW(self, dllPath, MAX_PATH);
 	if (n == 0 || n >= MAX_PATH) return false;
-
-	// Strip the DLL name, append the JSON name.
 	if (!PathRemoveFileSpecW(dllPath)) return false;
-	if (!PathCombineW(out, dllPath, L"VK_LAYER_wiz3D_stereo.json")) return false;
-	return true;
+
+	static const wchar_t* const kCandidates[] = {
+		L"VK_LAYER_wiz3D_stereo.json",
+		L"..\\..\\Vulkan\\64-bit\\VK_LAYER_wiz3D_stereo.json",
+		L"..\\Vulkan\\64-bit\\VK_LAYER_wiz3D_stereo.json",
+	};
+	for (const wchar_t* rel : kCandidates)
+	{
+		wchar_t candidate[MAX_PATH];
+		if (!PathCombineW(candidate, dllPath, rel)) continue;
+		// Canonicalise, then PathFileExists.
+		wchar_t canon[MAX_PATH];
+		if (!PathCanonicalizeW(canon, candidate)) continue;
+		if (PathFileExistsW(canon))
+		{
+			wcscpy_s(out, MAX_PATH, canon);
+			return true;
+		}
+	}
+	return false;
 }
 
 constexpr const wchar_t* kImplicitLayersKey =
