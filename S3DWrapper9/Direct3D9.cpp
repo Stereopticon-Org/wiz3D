@@ -15,7 +15,6 @@
 #include "WideStereoRenderer.h"
 #include "Trace.h"
 #include "..\S3DAPI\ReadData.h"
-#include "..\S3DAPI\VulkanImplicitLayer.h"
 #include "ProxyDirect9-inl.h"
 #include "ProxyDirect9_Hook.h"
 #include "CommandDumper.h"
@@ -164,22 +163,11 @@ void CDirect3D9::PrepareDevice( UINT Adapter )
 		DEBUG_MESSAGE(_T("Revision: 0x%X\n"), ident.Revision);
 	}
 
+	// ReadCurrentProfile() now also fires the Vulkan implicit-layer
+	// auto-registration (0.5.1) internally, so every wrapper that reads a
+	// profile contributes to setting up the HKCU key -- no per-wrapper
+	// wiring needed here.
 	ReadCurrentProfile(ident.VendorId);
-
-	// 0.5.1: when the Vulkan layer JSON ships alongside this wrapper (the
-	// full release-zip tree, or the user dropped Stereo-Injector/Vulkan/
-	// into a game that also uses DX9), register wiz3D as a per-user Vulkan
-	// implicit layer so the user's next Vulkan-side game "just works"
-	// without a vulkan-1.dll proxy or launch script. Harmless no-op if
-	// the JSON isn't found next to the wrapper. Only runs when the DX9
-	// side matched a profile, so random DX9 apps never auto-register.
-	if (gInfo.EnableAutoImplicitLayer &&
-		(gInfo.bMatchedInBase || gInfo.bMatchedInUser) &&
-		!IsVulkanImplicitLayerRegistered())
-	{
-		if (EnsureVulkanImplicitLayerRegistered())
-			DEBUG_MESSAGE(_T("wiz3D: registered Vulkan implicit layer under HKCU (future Vulkan apps pick up stereo automatically)\n"));
-	}
 }
 
 HMODULE CDirect3D9::GetCallingModule( LPCVOID pCaller )

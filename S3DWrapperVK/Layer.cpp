@@ -13,7 +13,6 @@
 #include "../S3DAPI/ReadData.h"
 #include "../S3DAPI/KeyboardHook.h"
 #include "../S3DAPI/Zondision.h"
-#include "../S3DAPI/VulkanImplicitLayer.h"
 #include "../Shared/OutputModeNames.h"
 #include <string.h>
 #include <algorithm>
@@ -617,26 +616,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateDevice(
         Log("Profile: StereoBase=%.6f One_div_ZPS=%.6f eyeShift=%.6f DetectInverseMatrix=%d RTMode=%d DriverDirectory='%S'\n",
             act ? act->StereoBase : 0.f, act ? act->One_div_ZPS : 0.f, wiz3D_GetEffectiveEyeShift(),
             (int)gInfo.DetectInverseMatrix, (int)gInfo.RenderTargetCreationMode, gInfo.DriverDirectory);
-
-        // 0.5.1 Vulkan implicit-layer auto-registration. Opt-in via
-        // <EnableAutoImplicitLayer Value="1"/> in wiz3D_Config.xml. Only
-        // runs when the current process actually matches a profile, so
-        // the layer never registers itself from an unrelated Vulkan app
-        // it happens to have been loaded into. See
-        // S3DAPI/VulkanImplicitLayer.h for the full mechanism.
-        if (gInfo.EnableAutoImplicitLayer &&
-            (gInfo.bMatchedInBase || gInfo.bMatchedInUser))
-        {
-            if (IsVulkanImplicitLayerRegistered())
-                Log("Implicit layer: already registered under HKCU\n");
-            else if (EnsureVulkanImplicitLayerRegistered())
-                Log("Implicit layer: registered under HKCU; "
-                    "future Vulkan apps pick up wiz3D automatically "
-                    "(disable by setting EnableAutoImplicitLayer=0 or run "
-                    "Unregister_wiz3D.bat)\n");
-            else
-                Log("Implicit layer: registration failed (registry access denied?)\n");
-        }
+        // ReadCurrentProfile() fires EnsureVulkanImplicitLayerRegistered()
+        // internally (0.5.1), so profile-matched Vulkan apps register the
+        // HKCU implicit layer from here too -- no explicit call needed.
     }
 
     // Stereo needs EnableStereo, RouterType 0 and room for the stereo set; the passthrough row names which failed.

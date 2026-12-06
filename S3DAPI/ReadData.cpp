@@ -11,6 +11,7 @@
 */
 #include "StdAfx.h"
 #include "ReadData.h"
+#include "VulkanImplicitLayer.h"        // EnsureVulkanImplicitLayerRegistered
 #include <Shlobj.h>
 #include <Shlwapi.h>
 #include "ShaderProfileData.h"
@@ -1500,6 +1501,25 @@ void ReadCurrentProfile( DWORD Vendor )
 {
 	ReadConfig(Vendor);
 	ReadProfiles();
+
+	// 0.5.1: every wrapper (DX7/8/9/10/11, HD3D, OGL, NDM, VK) funnels
+	// through ReadCurrentProfile, so this is the one spot where the
+	// Vulkan implicit-layer auto-registration fires regardless of which
+	// render API the user is playing right now. When any profile-matched
+	// game runs, we write the HKCU implicit-layer value naming the
+	// Vulkan layer JSON (searching sibling locations if the current
+	// wrapper isn't the VK one itself). The user's next Vulkan-side game
+	// then "just works" without a vulkan-1.dll proxy or cmd script.
+	//
+	// Idempotent: Ensure() is a fast registry-read no-op when the exact
+	// path is already set. Safe: only runs after a real profile match,
+	// never from a random Vulkan/DX app the wrapper happens to have
+	// loaded into.
+	if (gInfo.EnableAutoImplicitLayer &&
+		(gInfo.bMatchedInBase || gInfo.bMatchedInUser))
+	{
+		EnsureVulkanImplicitLayerRegistered();
+	}
 }
 
 void FreeProfiles()
