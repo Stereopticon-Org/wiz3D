@@ -237,7 +237,9 @@
 		<File Name="lichii.exe" />
 		<!-- Native ports of the Ocarina of Time Remake it emulates: the same shaders through other translators -->
 		<File Name="Triforce.exe" />
+		<!-- Longshot builds have shipped under two exe names: older `longshot-game.exe` and current `longshot.exe` (the 2026-11+ LongshotLauncher-data tree). Both listed for compatibility; the match is case-insensitive. -->
 		<File Name="longshot-game.exe" />
+		<File Name="longshot.exe" />
 		<!-- Eden: descriptor buffers and depth-bias control hidden, mesh draws replayed, occlusion counted in both eyes -->
 		<VKSmallDrawUnshift Value="0"/>
 		<VKDynamicRendering Value="1"/>

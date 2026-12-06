@@ -51,17 +51,21 @@ bool KatangaProducerDX9::IsKatangaRunning()
 bool KatangaProducerDX9::TryInit()
 {
     if (m_SetupMutex && m_MappedView) return true;
-    if (m_InitAttempted && !m_SetupMutex) return false;
 
-    m_InitAttempted = true;
-
+    // 0.5.1: probe the setup mutex every call so Katanga launched AFTER
+    // the game recovers without a game restart. See KatangaProducer::TryInit
+    // for the full rationale. OpenMutexW is cheap; the expensive mapping
+    // work past this point only runs once, when Katanga is actually up.
     m_SetupMutex = OpenMutexW(SYNCHRONIZE, FALSE, kKatangaMutexName);
     if (!m_SetupMutex) return false;
+
+    m_InitAttempted = true;
 
     m_MappedFile = OpenFileMappingW(FILE_MAP_WRITE, FALSE, kKatangaMappedFileName);
     if (!m_MappedFile)
     {
         CloseHandle(m_SetupMutex); m_SetupMutex = nullptr;
+        m_InitAttempted = false;
         return false;
     }
 
@@ -70,6 +74,7 @@ bool KatangaProducerDX9::TryInit()
     {
         CloseHandle(m_MappedFile); m_MappedFile = nullptr;
         CloseHandle(m_SetupMutex); m_SetupMutex = nullptr;
+        m_InitAttempted = false;
         return false;
     }
     return true;

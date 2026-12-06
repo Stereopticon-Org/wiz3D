@@ -1156,7 +1156,13 @@ HRESULT SwapChain11Proxy::EnsureKatangaSBSTexture()
     // aspect ratio.
     const UINT        wantW   = m_bbWidth * 2;
     const UINT        wantH   = m_bbHeight;
-    const DXGI_FORMAT wantFmt = m_bbFormat;
+    // 0.5.1: strip _SRGB from the scratch tex's format so the RTV we render
+    // into matches the UNORM-typed shared tex Katanga's consumer opens
+    // (KatangaProducer::OnBackbufferReady strips _SRGB on its side too).
+    // Without this the scratch bytes are gamma-encoded and Katanga sees them
+    // as linear -- visible as washed-out / darker image, not "no output" --
+    // but a consistent pair is needed so the two textures agree.
+    const DXGI_FORMAT wantFmt = wiz3d::KatangaProducer::StripSrgb(m_bbFormat);
     if (!wantW || !wantH || wantFmt == DXGI_FORMAT_UNKNOWN) return E_FAIL;
     if (m_katangaSBSTex && m_katangaSBSW == wantW && m_katangaSBSH == wantH && m_katangaSBSFmt == wantFmt)
         return S_OK;

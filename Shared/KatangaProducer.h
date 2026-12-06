@@ -84,14 +84,16 @@ public:
 
     bool IsReady() const { return m_SharedTex != nullptr && m_MappedView != nullptr; }
 
+    // Strip _SRGB suffix from a backbuffer format. Katanga expects a
+    // non-sRGB view; the wrapper is responsible for any gamma handling
+    // on its side of the composite. Exposed so SwapChain11Proxy can use
+    // the same transform when sizing its scratch SBS RT -- otherwise the
+    // scratch RTV and Katanga's shared tex disagree on sRGB encoding.
+    static DXGI_FORMAT StripSrgb(DXGI_FORMAT fmt);
+
 private:
     KatangaProducer(const KatangaProducer&) = delete;
     KatangaProducer& operator=(const KatangaProducer&) = delete;
-
-    // Strip _SRGB suffix from a backbuffer format. Katanga expects a
-    // non-sRGB view; the wrapper is responsible for any gamma handling
-    // on its side of the composite.
-    static DXGI_FORMAT StripSrgb(DXGI_FORMAT fmt);
 
     HANDLE  m_SetupMutex    = nullptr;    // KatangaSetupMutex, opened with SYNCHRONIZE
     HANDLE  m_MappedFile    = nullptr;    // Local\KatangaMappedFile

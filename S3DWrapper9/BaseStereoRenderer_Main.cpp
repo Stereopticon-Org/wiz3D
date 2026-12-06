@@ -507,7 +507,17 @@ void CBaseStereoRenderer::UpdateFrameStatistic( CBaseSwapChain* pSwapChain )
 HRESULT CBaseStereoRenderer::DoReset( D3DPRESENT_PARAMETERS* pPresentationParameters, D3DDISPLAYMODEEX * pFullscreenDisplayMode, bool bExMode )
 {
 	HRESULT hResult = S_OK;
-	
+
+	// 0.5.1 Katanga: KatangaProducerDX9 keeps its shared texture in
+	// D3DPOOL_DEFAULT, which the driver wipes on IDirect3DDevice9::Reset.
+	// Drop the texture pointers here (mutex + mapped file stay open) so
+	// the first OnBackbufferReady after the Reset can recreate cleanly.
+	// Without this the shared pointer goes stale and the next StretchRect
+	// into Katanga faults -- user-visible as "Katanga works until I
+	// alt-tab in FC3 then goes black." Harmless no-op when Katanga was
+	// never engaged this run.
+	g_KatangaDX9.OnResize();
+
 	if (m_bEngineStarted)
 		StopEngine();
 

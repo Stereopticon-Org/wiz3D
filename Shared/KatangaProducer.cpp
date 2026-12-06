@@ -55,19 +55,23 @@ bool KatangaProducer::IsKatangaRunning()
 bool KatangaProducer::TryInit()
 {
     if (m_SetupMutex && m_MappedView) return true;        // already initialised
-    if (m_InitAttempted && !m_SetupMutex) return false;   // failed previously, don't retry hot path
+
+    // 0.5.1: cheap probe-every-call so launching Katanga AFTER the game
+    // recovers without a game restart. Previously we set m_InitAttempted
+    // before probing the mutex, which locked us into a permanent failure
+    // state when Katanga wasn't up yet. OpenMutexW is a syscall but
+    // trivial (nanoseconds); only the full init past this point touches
+    // the shared file / view mapping and that only ever happens once.
+    m_SetupMutex = OpenMutexW(SYNCHRONIZE, FALSE, kKatangaMutexName);
+    if (!m_SetupMutex) return false;   // Katanga not running, try again next frame
 
     m_InitAttempted = true;
-
-    // Katanga-first startup: if the mutex isn't there, Katanga isn't
-    // running. The caller falls back without us touching anything else.
-    m_SetupMutex = OpenMutexW(SYNCHRONIZE, FALSE, kKatangaMutexName);
-    if (!m_SetupMutex) return false;
 
     m_MappedFile = OpenFileMappingW(FILE_MAP_WRITE, FALSE, kKatangaMappedFileName);
     if (!m_MappedFile)
     {
         CloseHandle(m_SetupMutex); m_SetupMutex = nullptr;
+        m_InitAttempted = false;
         return false;
     }
 
@@ -76,6 +80,7 @@ bool KatangaProducer::TryInit()
     {
         CloseHandle(m_MappedFile); m_MappedFile = nullptr;
         CloseHandle(m_SetupMutex); m_SetupMutex = nullptr;
+        m_InitAttempted = false;
         return false;
     }
 

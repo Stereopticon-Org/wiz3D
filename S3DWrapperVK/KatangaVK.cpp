@@ -51,7 +51,8 @@ struct KatangaState
 {
     bool            tried    = false;
     bool            ready    = false;
-    bool            failed   = false;
+    bool            failed   = false;    // permanent capability gap (extension missing)
+    bool            loggedWaitingForKatanga = false;  // 0.5.1 log-once for "mutex not found" retries
 
     // Katanga-owned handshake.
     HANDLE          setupMutex = nullptr;
@@ -110,32 +111,43 @@ VkImageMemoryBarrier Barrier(VkImage img, VkImageLayout from, VkImageLayout to,
 bool EnsureReady(DeviceData* d, uint32_t gameW, uint32_t gameH, VkFormat scFormat)
 {
     KatangaState& s = State();
+    // s.failed is sticky only for permanent capability gaps (missing extension).
+    // "Katanga not running yet" is retriable on the next call.
     if (s.failed) return false;
     if (s.ready && s.sbsW == gameW * 2u && s.sbsH == gameH && s.sbsFormat == StripSrgb(scFormat)) return true;
-    if (s.tried) return false;
-    s.tried = true;
 
     if (!d->externalMemoryWin32 || !d->GetMemoryWin32HandleKHR)
     {
-        Log("Katanga: VK_KHR_external_memory_win32 not available -- Katanga output unavailable\n");
-        s.failed = true;
+        if (!s.failed)   // log once
+            Log("Katanga: VK_KHR_external_memory_win32 not available -- Katanga output unavailable\n");
+        s.failed = true;    // permanent, driver/device capability gap
         return false;
     }
 
     // Katanga must be running first: open its setup mutex SYNCHRONIZE-only.
+    // 0.5.1: no s.failed on missing mutex -- probe again next frame so
+    // launching Katanga after the game recovers without a restart. s.tried
+    // only pins across a single frame if we got past the mutex (it gates
+    // the heavier image+export work past this point).
     s.setupMutex = OpenMutexW(SYNCHRONIZE, FALSE, kKatangaSetupMutex);
     if (!s.setupMutex)
     {
-        Log("Katanga: setup mutex not found (Katanga not running?) -- Katanga output unavailable\n");
-        s.failed = true;
+        if (!s.loggedWaitingForKatanga)
+        {
+            Log("Katanga: setup mutex not found (Katanga not running?) -- will retry each frame\n");
+            s.loggedWaitingForKatanga = true;   // don't log every frame
+        }
         return false;
     }
+    s.loggedWaitingForKatanga = false;   // Katanga came up; re-arm the log-once marker in case it goes away again
+    s.tried = true;
+
     s.mappedFile = OpenFileMappingW(FILE_MAP_WRITE, FALSE, kKatangaMappedFile);
     if (!s.mappedFile)
     {
         Log("Katanga: mapped file open failed (GLE=%lu) -- Katanga output unavailable\n", GetLastError());
         CloseHandle(s.setupMutex); s.setupMutex = nullptr;
-        s.failed = true;
+        s.tried = false;
         return false;
     }
     s.mappedView = MapViewOfFile(s.mappedFile, FILE_MAP_WRITE, 0, 0, sizeof(UINT32));
@@ -144,7 +156,7 @@ bool EnsureReady(DeviceData* d, uint32_t gameW, uint32_t gameH, VkFormat scForma
         Log("Katanga: MapViewOfFile failed (GLE=%lu)\n", GetLastError());
         CloseHandle(s.mappedFile); s.mappedFile = nullptr;
         CloseHandle(s.setupMutex); s.setupMutex = nullptr;
-        s.failed = true;
+        s.tried = false;
         return false;
     }
 

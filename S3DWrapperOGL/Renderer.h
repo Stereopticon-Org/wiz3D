@@ -61,10 +61,11 @@ class Renderer
 
 	// Katanga (OutputMode 12). Same opaque-pointer pattern as SR weave;
 	// full type is KatangaOGLContext in KatangaOGL.cpp. m_bKatangaTriedInit
-	// is sticky so Output() falls through to plain SBS once we've decided
-	// Katanga isn't up / interop missing.
+	// records that we've attempted init at least once; 0.5.1 added a 60-frame
+	// retry so Katanga launched after the game recovers without a restart.
 	void*	m_pKatanga;
 	BOOL	m_bKatangaTriedInit;
+	UINT	m_uKatangaRetryFrames = 0;  // 0.5.1: throttle retries while in fallback
 
 	// NV3D-Lib shutter glasses (OutputMode 11). Opaque pointer to a
 	// NV3DGlassesOGLContext; m_bNV3DTriedInit is sticky.

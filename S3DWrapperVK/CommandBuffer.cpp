@@ -754,7 +754,17 @@ static void MergePushes(const uint8_t* in, size_t inLen, std::vector<uint8_t>& b
 // A bind point's push state after this call.
 static void KeepPushes(uint32_t count, const VkWriteDescriptorSet* w, std::vector<uint8_t>& blob, bool sameLayout)
 {
-    if (!Vk().VKPushDeltas || !sameLayout || blob.size() < 4) { SerializePushes(count, w, blob); return; }
+    // 0.5.1 (issue #60, Jason-Y84): push descriptors accumulate for as long as
+    // the pipeline layout is unchanged -- a later call only replaces the
+    // bindings it names. The merge used to be gated on VKPushDeltas (default
+    // off), so by default we REPLACED the recorded set with each call's
+    // writes, losing the previous bindings. The right-eye replay then re-pushed
+    // an incomplete set, and fragment shaders reading the missing bindings
+    // walked garbage addresses -> MMU fault / device loss (classic symptom:
+    // OoT Fire Temple lava, ~115s in). The sameLayout guard already resets
+    // the recorded set when the pipeline layout changes, so unconditional
+    // merge within a layout is the correct accumulation semantics.
+    if (!sameLayout || blob.size() < 4) { SerializePushes(count, w, blob); return; }
     static thread_local std::vector<uint8_t> in;
     SerializePushes(count, w, in);
     MergePushes(in.data(), in.size(), blob);
@@ -3816,7 +3826,11 @@ static void NoteReplayBind(CmdState* s, const Rec& r, const uint8_t* data)
     case Op::PushDescriptors:
         if (r.u[0] == VK_PIPELINE_BIND_POINT_GRAPHICS && r.u[1] < 8)
         {
-            if (Vk().VKPushDeltas && s->rPushLayout[r.u[1]] == (VkPipelineLayout)r.h[0] && s->rPush[r.u[1]].size() >= 4) MergePushes(data, r.dataLen, s->rPush[r.u[1]]);
+            // 0.5.1 (issue #60): accumulate push-descriptor state unconditionally
+            // while the pipeline layout stands; the layout-change check already
+            // resets. See KeepPushes() for the full rationale on why this used
+            // to be gated on VKPushDeltas and why that was the bug.
+            if (s->rPushLayout[r.u[1]] == (VkPipelineLayout)r.h[0] && s->rPush[r.u[1]].size() >= 4) MergePushes(data, r.dataLen, s->rPush[r.u[1]]);
             else s->rPush[r.u[1]].assign(data, data + r.dataLen);
             s->rPushLayout[r.u[1]] = (VkPipelineLayout)r.h[0];
         }
