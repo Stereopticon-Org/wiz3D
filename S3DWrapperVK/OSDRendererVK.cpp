@@ -335,7 +335,13 @@ bool Init(DeviceData* d, OsdState* o)
     mci.pCode = kOsdFragSpv;
     if (d->CreateShaderModule(d->device, &mci, nullptr, &o->fs) != VK_SUCCESS) return false;
 
-    static const int kSize[kSlotCount][2] = { { 1100, 48 }, { 180, 36 }, { 720, 520 } };
+    // Status slot carries the 0.5.0 ShaderHunter readout (and its hotkey hint),
+    // which runs ~100 chars at 20 pt and overflowed the previous 1100-px canvas
+    // -- the trailing "Num1 prev / Num2 next / Num5 Draw" was clipped by GDI.
+    // 1600 px gives ~1576 px drawable, comfortable for the worst-case line,
+    // still fits in a 1920-wide swapchain (quad at x=20 ends at 1620) and in
+    // each half under SBS/Zondision when OsdDrawCompute scales by sx=0.5.
+    static const int kSize[kSlotCount][2] = { { 1600, 48 }, { 180, 36 }, { 720, 520 } };
     for (int i = 0; i < kSlotCount; ++i)
         if (!SlotCreate(d, o, o->slots[i], kSize[i][0], kSize[i][1])) return false;
     return true;

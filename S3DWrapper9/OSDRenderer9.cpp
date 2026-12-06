@@ -678,7 +678,16 @@ void OSDRenderer9::Render(IDirect3DDevice9* device, UINT bbW, UINT bbH,
     // was its main render target smaller than the BB), those vertices get
     // clipped and the OSD looks like it was anchored off-screen to the right
     // (issue #50). The state block restores the game's viewport on Apply.
-    D3DVIEWPORT9 vp = { 0, 0, bbW, bbH, 0.f, 1.f };
+    //
+    // 0.5.1 (issue #59): origin must honour the caller-supplied (originX,
+    // originY). In wide-SBS BaseStereoRenderer::DrawAutoFocus calls Render()
+    // twice on the same backbuffer -- once per eye -- with eye-local bbW/bbH
+    // and per-eye origins. XYZRHW vertices bypass viewport transform but still
+    // clip against it, so origin=(0,0) on the right-eye pass clipped every
+    // vertex whose X >= eyeW: the OSD disappeared in the right eye.
+    D3DVIEWPORT9 vp = { (DWORD)(originX < 0 ? 0 : originX),
+                        (DWORD)(originY < 0 ? 0 : originY),
+                        bbW, bbH, 0.f, 1.f };
     device->SetViewport(&vp);
 
     // Minimal fixed-function state for alpha-blended textured quads.
