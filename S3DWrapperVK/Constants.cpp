@@ -437,7 +437,7 @@ static bool LearnCamera(const float* f, size_t regs, const std::unordered_map<ui
 }
 
 struct Constants;
-static bool ApplyCamera(Constants* c, unsigned char* dst, const float* src, size_t regs, CameraLayout& L, float eyeSep, float convDist, uint64_t consumerMask, bool* wroteForward = nullptr, uint64_t chainStarts = 0);
+static bool ApplyCamera(Constants* c, unsigned char* dst, const float* src, size_t regs, CameraLayout& L, float sep, float conv, uint64_t consumerMask, bool* wroteForward = nullptr, uint64_t chainStarts = 0);
 
 struct Learned
 {
@@ -488,18 +488,20 @@ struct Constants
     bool  camFwdVoteValid = false;
     unsigned frameBestN = 0, publishedN = 0;
     uint32_t voteFrame = UINT32_MAX;
-    float lastP11 = 0.f;                   // camera projection _11, for the composite crop
+    float lastP11 = 0.f;                   // camera projection _11, the x scale the right camera's offset divides by
+    uint64_t lastZRow = 0;                 // the same projection's depth row (PackZRow), for the depth source
     unsigned invApplied = 0, invRejected = 0;   // fromClip slots that were / were not the range's own P^-1
     // Claimed ranges per projection this submit (P11 * 1000): VKMajorityP11 publishes the majority camera's scale,
     // not the last one applied, when a frame patches several projections.
     std::unordered_map<int, unsigned> p11Hist;
+    std::unordered_map<int, uint64_t> p11ZRow;   // the depth row of each projection in p11Hist
     float camFwd[3] = {};                  // world-space camera forward from the validated V
     bool  camFwdValid = false;
     // The reconstruction's missing constant term goes into the camera position.
     // The ordinary block carries it; the packed one is matched against it.
     float camPos[3] = {};
     bool  camPosValid = false;
-    float lastSep = -1.f, lastConv = -1.f;   // preset the quarantine list belongs to
+    float lastSep = -1.f, lastConv = -1.f;   // separation and manual convergence the quarantine list belongs to
 };
 
 // A basis is the main camera's when it aligns with either forward: the last claimed view (key order, so right in some
@@ -513,9 +515,10 @@ static bool RayBasisOk(const Constants* c, const float* t)
     return IsRayBasis(t, c->camFwdValid ? c->camFwd : nullptr) || (c->camFwdVoteValid && IsRayBasis(t, c->camFwdVote));
 }
 
-// Writes the right-eye block into dst (already a copy of src): the eye eyeSep world units along the camera's x axis,
-// zero parallax at convDist.
-static bool ApplyCamera(Constants* c, unsigned char* dst, const float* src, size_t regs, CameraLayout& L, float eyeSep, float convDist, uint64_t consumerMask, bool* wroteForward, uint64_t chainStarts)
+// Writes the right-eye block into dst (already a copy of src): clip separation sep, zero parallax at conv, the vertex
+// shift's x += sep * (w - conv). Where a slot needs the right camera's position (e * c / P00 along camera right) the
+// block's own x scale supplies the P00, so no other projection enters.
+static bool ApplyCamera(Constants* c, unsigned char* dst, const float* src, size_t regs, CameraLayout& L, float sep, float conv, uint64_t consumerMask, bool* wroteForward, uint64_t chainStarts)
 {
     if (L.ps.empty())
     {
@@ -542,12 +545,20 @@ static bool ApplyCamera(Constants* c, unsigned char* dst, const float* src, size
         const bool hasInv = M4Inverse(P, invP);
         if (!hasInv && !Limits().singularP) return false;
         const float s = P.m[11] > 0.f ? 1.f : -1.f;  // w_clip = s * z_view
-        // The P00 of the main view sizes the composite crop; a mirror's zoomed P must not vote for it.
-        if (i == 0 && !Vk().VKMajorityP11) c->lastP11 = P.m[0];
-        else if (i == 0 && consumerMask) ++c->p11Hist[(int)(P.m[0] * 1000.f + 0.5f)];
+        // The P00 of the main view is the camera scale of the eye offset (StereoValues::p00); a mirror's zoomed P must
+        // not vote for it. Its depth row goes with it: clip z = z_view * m[10] + m[14] over w = s * z_view is
+        // depth = s * m[10] + m[14] / w, the form the depth source inverts (m[11] is s itself, IsBareProjection).
+        const uint64_t zRow = PackZRow(s * P.m[10], P.m[14]);
+        if (i == 0 && !Vk().VKMajorityP11) { c->lastP11 = P.m[0]; c->lastZRow = zRow; }
+        else if (i == 0 && consumerMask)
+        {
+            const int key = (int)(P.m[0] * 1000.f + 0.5f);
+            ++c->p11Hist[key];
+            c->p11ZRow[key] = zRow;
+        }
         Pp[i] = P;
-        Pp[i].m[8] += (convDist != 0.f) ? P.m[0] * eyeSep / convDist * s : 0.f;   // b: the w-proportional half
-        Pp[i].m[12] -= P.m[0] * eyeSep;                                           // m41: the clip-space constant
+        Pp[i].m[8] += sep * s;          // b: the w-proportional half, the clip separation itself
+        Pp[i].m[12] -= sep * conv;      // m41: the clip-space constant
         if (!hasInv) { K[i] = Kinv[i] = M4Identity(); kOk[i] = 0; continue; }
         K[i] = M4Mul(M4Mul(invP, T), Pp[i]);
         if (!M4Inverse(K[i], Kinv[i])) return false;
@@ -592,9 +603,10 @@ static bool ApplyCamera(Constants* c, unsigned char* dst, const float* src, size
             if (ok) { c->camPos[0] = p[0]; c->camPos[1] = p[1]; c->camPos[2] = p[2]; c->camPosValid = true; }
             break;
         }
-    if (eyeSep == 0.f) return true;
-    // R's z column takes the depth-proportional half of the reconstruction correction; the other half, one eye along
-    // the basis x, goes to the packed origin (K_CamOffset).
+    if (sep == 0.f) return true;
+    // R's z column takes the depth-proportional half of the reconstruction correction; the other half, the right
+    // camera's offset e * c / P00 along the basis x (P00 = 1/|cx|, so e * c * cx), goes to the packed origin
+    // (K_CamOffset).
     float packedShift[3] = {};
     bool packedShiftValid = false;
     for (const CamSlot& sl : L.slots)
@@ -616,7 +628,7 @@ static bool ApplyCamera(Constants* c, unsigned char* dst, const float* src, size
         const float cx[3] = { t[0], t[4], t[8] };
         const float n = sqrtf(cx[0]*cx[0] + cx[1]*cx[1] + cx[2]*cx[2]);
         if (n < 1e-6f) continue;
-        for (int i = 0; i < 3; ++i) packedShift[i] = cx[i] / n * eyeSep;
+        for (int i = 0; i < 3; ++i) packedShift[i] = cx[i] * sep * conv;
         packedShiftValid = true;
         break;
     }
@@ -655,7 +667,7 @@ static bool ApplyCamera(Constants* c, unsigned char* dst, const float* src, size
             if (sl.reg >= 64 && Vk().VKMaskMatrixSpan) continue;
             const bool claimed = (consumerMask & (spanOf << (sl.reg & 63))) != 0;
             // previousProjection: an unclaimed previous-frame P (feeding only velocity) is patched with a claimed one,
-            // or right-eye motion vectors are off by P11*e*(1/C - 1/w).
+            // or right-eye motion vectors are off by the eye's shift, e*(1 - C/w).
             const bool prev = !claimed && Traits().previousProjection && sl.kind == K_P && pClaimed;
             if (!claimed && !prev) continue;
             if (sl.kind == K_ToClip && !kOk[sl.pIndex]) continue;
@@ -681,11 +693,10 @@ static bool ApplyCamera(Constants* c, unsigned char* dst, const float* src, size
             R = M4Mul(Kinv[sl.pIndex], B);
             break;
         }
-        // ray = R * (ndc, 1), pos = ray * t: the depth-linear half of the shift, (P11*e/C)*t along cx/|cx| with
-        // P11 = 1/|cx|, comes off column z; the constant e*right half is the origin's (K_CamOffset).
+        // ray = R * (ndc, 1), pos = ray * t: the right eye's pixel is the left's at ndc.x - e*(1 - C/t), so the
+        // depth-linear half, e*t along cx, comes off column z; the constant e*C*cx half is the origin's (K_CamOffset).
         case K_RayBasis:
         {
-            if (convDist == 0.f) continue;
             const size_t bytes = regs * 16;
             float rb[12] = {};
             const bool packed = sl.stride != 16;
@@ -703,7 +714,7 @@ static bool ApplyCamera(Constants* c, unsigned char* dst, const float* src, size
             const float cxv[3] = { rb[0], rb[4], rb[8] };
             const float n = sqrtf(cxv[0]*cxv[0] + cxv[1]*cxv[1] + cxv[2]*cxv[2]);
             if (n < 1e-6f) continue;
-            const float k = -eyeSep / (convDist * n);
+            const float k = -sep;
             if (packed)
             {
                 // dst already mirrors src, so the z column is shifted in place.
@@ -727,16 +738,17 @@ static bool ApplyCamera(Constants* c, unsigned char* dst, const float* src, size
             rayApplied = true;
             continue;
         }
-        // The right eye is this camera moved e along its right axis (row 0) with the projection skewed by
-        // b = P11*e/C, P11 = 1/tanX of THIS block: jitter.x -= b moves the ray, row 3 += e*right the origin.
+        // The right eye is this camera moved e*C/P00 along its right axis (row 0), P00 = 1/tanX of THIS block, with
+        // the projection skewed by e: jitter.x -= e moves the ray, row 3 += e*C*tanX*right the origin.
         case K_UnitBasis:
         {
             if (sl.reg + 5 > regs) continue;
             const float* u = src + sl.reg * 4;
             if (!UnitBasisOk(c, u)) continue;
             float* o = (float*)(dst + sl.reg * 16);
-            if (convDist != 0.f) o[16] = u[16] - eyeSep / (convDist * u[3]);
-            for (int i = 0; i < 3; ++i) o[12 + i] = u[12 + i] + eyeSep * u[i];
+            o[16] = u[16] - sep;
+            const float eye = sep * conv * u[3];
+            for (int i = 0; i < 3; ++i) o[12 + i] = u[12 + i] + eye * u[i];
             ++c->unitPatched;
             rayApplied = true;
             continue;
@@ -1143,7 +1155,7 @@ static bool CollectSet(DeviceData* d, const UsedSet& u, std::vector<Work>& work,
 struct GpuCopy   { VkBuffer src, dst; VkBufferCopy region; };
 struct GpuUpdate { VkBuffer dst; VkDeviceSize off; uint32_t size, dataOff; };
 
-static bool AcquireXfer(DeviceData* d, uint32_t family, VkCommandBuffer* outCb, VkFence* outFence)
+bool AcquireXfer(DeviceData* d, uint32_t family, VkCommandBuffer* outCb, VkFence* outFence)
 {
     std::lock_guard<std::mutex> g(d->xferLock);
     DeviceData::XferRing& r = d->xferRings[family];
@@ -1222,7 +1234,7 @@ static void SubmitGpuMirror(DeviceData* d, VkQueue queue, const std::vector<GpuC
     { const auto ql = FgQueueLock(); d->QueueSubmit(queue, 1, &si, fence); }
 }
 
-void ConstantsSubmit(DeviceData* d, VkQueue queue, uint32_t cbCount, const VkCommandBuffer* cbs)
+void ConstantsSubmit(DeviceData* d, VkQueue queue, uint32_t cbCount, const VkCommandBuffer* cbs, const StereoValues& values)
 {
     Constants* c = d->constants;
     if (!c || !gInfo.DetectInverseMatrix) return;
@@ -1323,22 +1335,21 @@ void ConstantsSubmit(DeviceData* d, VkQueue queue, uint32_t cbCount, const VkCom
         }
     }
     const unsigned kGiveUpAfter = 256;
-    // Separation and convergence are independent here: the eye offset is StereoBase in world units (VKSeparationScale
-    // for games not in metres), the zero-parallax distance 1/One_div_ZPS at either sign. No convergence, no offset.
-    const CameraPreset* preset = gInfo.Input.GetActivePreset();
-    const float convDist = (preset && preset->One_div_ZPS != 0.f) ? 1.f / preset->One_div_ZPS : 0.f;
-    const float eyeSep = (gInfo.Input.StereoActive && preset && convDist != 0.f) ? preset->StereoBase * gInfo.SeparationScale * Vk().VKSeparationScale : 0.f;
+    // The submit's values, the ones its vertex shift renders with (StereoParamsFlush): clip separation e and
+    // convergence c (either sign).
+    const StereoValues& sv = values;
+    const float sep = sv.sep, conv = sv.conv;
     // A key dies with its preset: a preset change releases the quarantine, as deadKeys stops their ranges being
-    // collected at all.
-    if (fabsf(eyeSep - c->lastSep) > 1e-6f || fabsf(convDist - c->lastConv) > 1e-3f)
+    // collected at all. The manual convergence, as a depth assist moves the rendered one every frame.
+    if (fabsf(sep - c->lastSep) > 1e-6f || fabsf(sv.convManual - c->lastConv) > 1e-3f)
     {
-        c->lastSep = eyeSep;
-        c->lastConv = convDist;
+        c->lastSep = sep;
+        c->lastConv = sv.convManual;
         std::lock_guard<std::shared_mutex> g(d->lock);
         if (!d->deadKeys.empty())
         {
             Log("[cam] preset changed (sep=%.6f conv=%.4f): %zu quarantined keys released\n",
-                eyeSep, convDist, d->deadKeys.size());
+                sep, sv.convManual, d->deadKeys.size());
             d->deadKeys.clear();
         }
     }
@@ -1499,7 +1510,7 @@ void ConstantsSubmit(DeviceData* d, VkQueue queue, uint32_t cbCount, const VkCom
                     continue;
                 }
                 if (Traits().clipSlotStraddle && w.posClaim && w.consumerMask != ~0ull) L.chainStarts |= w.consumerMask;
-                const bool applied = ApplyCamera(c, dst, f, regs, L.cam, eyeSep, convDist, w.consumerMask, &wrote, L.chainStarts);
+                const bool applied = ApplyCamera(c, dst, f, regs, L.cam, sep, conv, w.consumerMask, &wrote, L.chainStarts);
                 tMath += PerfNow() - m0;
                 // claimMirror off the GPU path: the claim sibling takes the game's tail and this range's patched block.
                 if (!viaGpu && w.claimMapped && Traits().claimMirror && c->claimMirrorKeys.count(w.key))
@@ -1545,7 +1556,7 @@ void ConstantsSubmit(DeviceData* d, VkQueue queue, uint32_t cbCount, const VkCom
                     // camera block never is, as binding, size, tan and aspect gate it.
                     bool cameraBlock = !L.cam.slots.empty();
                     for (const CamSlot& sl : L.cam.slots) if (sl.kind != K_UnitBasis) cameraBlock = false;
-                    if (L.cam.ps.empty() && eyeSep != 0.f && !cameraBlock && ++L.rayFails > 60)
+                    if (L.cam.ps.empty() && sep != 0.f && !cameraBlock && ++L.rayFails > 60)
                     {
                         deadKeys.push_back(w.key);
                         Log("[cam] quarantined basis key=%016llx after %u failed verifies\n",
@@ -1723,13 +1734,14 @@ void ConstantsSubmit(DeviceData* d, VkQueue queue, uint32_t cbCount, const VkCom
         d->perf.constRec.fetch_add(tRec, std::memory_order_relaxed);
     }
 
-    // The far field shifts by P11 * eyeSep / convDist: the majority P11 sizes the composite's edge crop and the shift.
+    // The majority P11 is the camera scale the next frame's eye offset (StereoValues::p00) divides by.
     {
         std::lock_guard<std::mutex> g(c->lock);
         int best = 0; unsigned n = 0;
         for (const auto& kv : c->p11Hist) if (kv.second > n) { n = kv.second; best = kv.first; }
-        if (n) c->lastP11 = best / 1000.f;
+        if (n) { c->lastP11 = best / 1000.f; c->lastZRow = c->p11ZRow[best]; }
         c->p11Hist.clear();
+        c->p11ZRow.clear();
         // The main view draws the most claimed geometry in a frame: a smaller submit later in it (reflection,
         // cubemap) cannot replace it, and the next frame starts over.
         if (c->voteFrame != d->frames) { c->frameBestN = 0; c->voteFrame = d->frames; }
@@ -1745,6 +1757,7 @@ void ConstantsSubmit(DeviceData* d, VkQueue queue, uint32_t cbCount, const VkCom
         c->fwdVotes.clear();
     }
     if (c->lastP11 > 0.f) d->cameraP11.store(c->lastP11, std::memory_order_relaxed);
+    if (c->lastZRow) d->cameraZRow.store(c->lastZRow, std::memory_order_relaxed);
     if (!deadKeys.empty())
     {
         std::lock_guard<std::mutex> g(c->lock);
@@ -1852,27 +1865,51 @@ void ConstantsLogStats(DeviceData* d)
 static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo* pSubmits, VkFence fence)
 {
     DeviceData* d = FindDevice(queue);
+    std::vector<VkCommandBuffer> all;
     for (uint32_t i = 0; i < count; ++i)
-        ConstantsSubmit(d, queue, pSubmits[i].commandBufferCount, pSubmits[i].pCommandBuffers);
+        all.insert(all.end(), pSubmits[i].pCommandBuffers, pSubmits[i].pCommandBuffers + pSubmits[i].commandBufferCount);
+    StereoValues drawn = all.empty() ? StereoValuesNow(d) : StereoValues();
+    if (!all.empty()) StereoParamsFlush(d, queue, (uint32_t)all.size(), all.data(), &drawn);
+    for (uint32_t i = 0; i < count; ++i)
+        ConstantsSubmit(d, queue, pSubmits[i].commandBufferCount, pSubmits[i].pCommandBuffers, drawn);
+    // The depth reductions these command buffers hold, taken before the driver's submit (CmdStateTakeDepthRecords).
+    std::vector<DepthRecord> recs;
+    if (!all.empty() && (d->depthRecordsOpen.load(std::memory_order_relaxed) || d->depthWanted.load(std::memory_order_relaxed)))
+        CmdStateTakeDepthRecords(d, (uint32_t)all.size(), all.data(), recs);
     VkResult sr;
     { const auto ql = FgQueueLock(); sr = d->QueueSubmit(queue, count, pSubmits, fence); }
     // DEVICE_LOST here means the GPU faulted on recorded work, which no CPU-side counter would show.
-    if (sr != VK_SUCCESS) { static int n = 8; if (n-- > 0) Log("!! vkQueueSubmit returned %d\n", sr); }
+    if (sr != VK_SUCCESS)
+    {
+        static int n = 8; if (n-- > 0) Log("!! vkQueueSubmit returned %d\n", sr);
+        if (!recs.empty()) CmdStateReturnDepthRecords(d, (uint32_t)all.size(), all.data(), recs);
+    }
+    else if (!recs.empty()) DepthSourceSubmitted(d, queue, recs, drawn);
     return sr;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueueSubmit2(VkQueue queue, uint32_t count, const VkSubmitInfo2* pSubmits, VkFence fence)
 {
     DeviceData* d = FindDevice(queue);
-    std::vector<VkCommandBuffer> cbs;
+    std::vector<VkCommandBuffer> cbs, all;
+    for (uint32_t i = 0; i < count; ++i)
+        for (uint32_t k = 0; k < pSubmits[i].commandBufferInfoCount; ++k) all.push_back(pSubmits[i].pCommandBufferInfos[k].commandBuffer);
+    StereoValues drawn = all.empty() ? StereoValuesNow(d) : StereoValues();
+    if (!all.empty()) StereoParamsFlush(d, queue, (uint32_t)all.size(), all.data(), &drawn);
     for (uint32_t i = 0; i < count; ++i)
     {
         cbs.clear();
         for (uint32_t k = 0; k < pSubmits[i].commandBufferInfoCount; ++k) cbs.push_back(pSubmits[i].pCommandBufferInfos[k].commandBuffer);
-        ConstantsSubmit(d, queue, (uint32_t)cbs.size(), cbs.data());
+        ConstantsSubmit(d, queue, (uint32_t)cbs.size(), cbs.data(), drawn);
     }
+    // The depth reductions these command buffers hold, taken before the driver's submit (CmdStateTakeDepthRecords).
+    std::vector<DepthRecord> recs;
+    if (!all.empty() && (d->depthRecordsOpen.load(std::memory_order_relaxed) || d->depthWanted.load(std::memory_order_relaxed)))
+        CmdStateTakeDepthRecords(d, (uint32_t)all.size(), all.data(), recs);
     VkResult sr;
     { const auto ql = FgQueueLock(); sr = d->QueueSubmit2(queue, count, pSubmits, fence); }
+    if (sr != VK_SUCCESS) { if (!recs.empty()) CmdStateReturnDepthRecords(d, (uint32_t)all.size(), all.data(), recs); }
+    else if (!recs.empty()) DepthSourceSubmitted(d, queue, recs, drawn);
     return sr;
 }
 

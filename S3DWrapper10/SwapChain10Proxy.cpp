@@ -199,11 +199,20 @@ HRESULT SwapChain10Proxy::EnsureStereoBackBuffer()
 
     DDILog("SwapChain10Proxy::EnsureStereoBackBuffer: leftBB=%p rightBB=%p wrappedBB=%p (%ux%u fmt=%d)\n",
            m_leftBB, m_rightBB, m_wrappedBB, m_bbWidth, m_bbHeight, (int)m_bbFormat);
+
+    // The correlator over the whole eye back buffers (each eye's BB is full-size).
+    const RECT eye = { 0, 0, (LONG)m_bbWidth, (LONG)m_bbHeight };
+    const HRESULT shr = m_shiftFinder.Initialize(dev, &eye, &eye, m_bbFormat);
+    if (FAILED(shr))
+        DDILog("SwapChain10Proxy::EnsureStereoBackBuffer: correlator init failed 0x%08lX (no depth assist on this chain)\n", shr);
     return S_OK;
 }
 
 void SwapChain10Proxy::ReleaseStereoBackBuffer()
 {
+    // The correlator's worker and staging go before the eye BBs its queued copies read.
+    m_shiftFinder.Clear();
+    m_sfResultPending = false;
     if (m_realBBRTV) { m_realBBRTV->Release(); m_realBBRTV = nullptr; }
     if (m_leftSRV)   { m_leftSRV->Release();   m_leftSRV   = nullptr; }
     if (m_rightSRV)  { m_rightSRV->Release();  m_rightSRV  = nullptr; }
@@ -351,6 +360,38 @@ void SwapChain10Proxy::DoComposite()
     dev->Draw(3, 0);
 
     dev->PSSetShaderResources(0, 2, nullSRVs);
+}
+
+// The frame is the snapshot the right eye was just replayed with (stereo::BeginFrame at the replay's start; the left
+// eye is the game's camera, which convergence does not move). The correlator is kicked while depth assist is on and its
+// result, complete on a later frame than its kick, is converted with the frame its strips were drawn in.
+void SwapChain10Proxy::DepthAssistFrame()
+{
+    const wiz3d::stereo::StereoFrame frame = wiz3d::stereo::Frame();
+    const unsigned now = ++m_presents;
+    DepthAssistInput in;
+    if (m_sfResultPending && now > m_sfKickSeenAt && m_shiftFinder.IsCalculationComplete())
+    {
+        m_sfResultPending = false;
+        const CorrelatorFrames::Entry* e = m_sfFrames.Find(m_shiftFinder.KickedFrame());
+        if (e && m_shiftFinder.IsCurrentShiftValid())
+            in = DepthAssistInput::FromCorrelator(m_shiftFinder.GetCurrentShift(), e->eyeSep, e->frame.convergence,
+                                                  (float)m_bbWidth);
+    }
+    if (frame.active && frame.depthAssist != DEPTH_ASSIST_OFF && m_shiftFinder.IsInitializedSuccessfully() &&
+        m_leftBB && m_rightBB)
+    {
+        m_sfFrames.Note(now, frame, wiz3d::stereo::EyeSep());
+        m_shiftFinder.FindShift(m_leftBB, m_rightBB, now);
+        if (m_shiftFinder.KickCount() != m_sfSeenKicks)
+        {
+            m_sfSeenKicks = m_shiftFinder.KickCount();
+            m_sfKickSeenAt = now;
+            m_sfResultPending = true;
+        }
+    }
+    m_assist.Update(frame, in, m_shiftFinder.IsInitializedSuccessfully()
+                                   ? "DX10 has no scene-depth readback" : "DX10 has no scene-depth readback or correlator");
 }
 
 HRESULT STDMETHODCALLTYPE SwapChain10Proxy::GetBuffer(UINT Buffer, REFIID riid, void** ppSurface)
@@ -506,6 +547,8 @@ void SwapChain10Proxy::OnPresentBoundaryPre()
         else if (mode == wiz3d::OUTMODE_KATANGA)
             DDILog("  -> Katanga DX10 output not yet implemented; falling back to SBS composite.\n");
     }
+
+    DepthAssistFrame();
 
     // Only path currently implemented. Future output ports (SR Weave,
     // NV3D-Lib shutter, Katanga) will add their own invocations here and

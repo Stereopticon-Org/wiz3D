@@ -306,6 +306,7 @@ void CBaseSwapChain::Clear()
 	m_GammaRAMPTexture.Release();
 
 	m_ShiftFinder.Clear();
+	m_DepthAssist.OnDeviceReset();
 #ifndef DISABLE_WIZARD
 	m_WizardData.Clear();
 #endif
@@ -1723,9 +1724,17 @@ void CBaseSwapChain::DrawOSD( float fFrameTimeDelta )
 		if(m_ShiftFinder.IsInitializedSuccessfully())
 		{
 			D3DPERF_BeginEvent(	D3DCOLOR_XRGB( 0, 255, 0 ), L"Autoshift & Lasersight");
-			//--- search new shift ---
-			if(GetBaseDevice()->m_Input.GetActivePreset()->AutoFocusEnable || GetBaseDevice()->m_Input.LaserSightEnable)
-				m_ShiftFinder.FindShift(this);
+			//--- search new shift: depth assist's fallback when the depth buffer gives nothing, and the legacy laser sight; ---
+			//--- CBaseStereoRenderer::UpdateDepthAssist decides, at most ~30 times a second. Without a multithreaded  ---
+			//--- device the strips reach the CPU in a later Present, which starts the search (ShiftFinder9)          ---
+			if(m_ShiftFinder.PollStagedSearch())
+				m_DepthAssist.correlatorPending = true;
+			if(m_DepthAssist.kickCorrelator && m_ShiftFinder.IsIdle())
+			{
+				if(m_ShiftFinder.FindShift(this))
+					m_DepthAssist.correlatorPending = true;
+			}
+			m_DepthAssist.kickCorrelator = false;
 
 			//--- draw laser sight ---
 			if(GetBaseDevice()->m_Input.LaserSightEnable)

@@ -224,23 +224,20 @@ Device11Proxy::Device11Proxy(ID3D11Device* real)
     if (!s_profileRead)
     {
         s_profileRead = true;
-        // ReadConfig leaves DefaultProfile presets unread under COM-wrap (no g_docConfig), so a profile without its own
-        // <Presets> keeps the camera state we already had.
-        DataInput savedInput = gInfo.Input;
+        // ReadConfig leaves DefaultProfile presets unread under COM-wrap (no g_docConfig); the profile layers change only
+        // the preset fields they name, so a profile without its own <Presets> keeps the camera state we already had.
         ReadCurrentProfile(GetVendorIdFromDevice(m_real));
-        const CameraPreset* loaded = gInfo.Input.GetActivePreset();
-        if (!loaded || loaded->StereoBase == 0.f)
-            gInfo.Input = savedInput;
         const CameraPreset* act = gInfo.Input.GetActivePreset();
-        DDILog("  Device11Proxy: preset StereoBase=%.6f One_div_ZPS=%.6f (converge=%.2f units)\n",
-               act ? act->StereoBase : 0.f, act ? act->One_div_ZPS : 0.f,
-               (act && act->One_div_ZPS != 0.f) ? 1.f / act->One_div_ZPS : 0.f);
+        DDILog("  Device11Proxy: preset %u Separation=%.4f Convergence=%.4f DepthAssist=%d\n",
+               (unsigned)gInfo.Input.ActivePreset + 1, gInfo.Input.Separation, act ? act->Convergence : 0.f,
+               act ? act->DepthAssist : 0);
+        const wiz3d::stereo::StereoFrame frame = wiz3d::stereo::Snapshot(wiz3d::stereo::EyeRightOnly);
         DDILog("  Device11Proxy: ReadCurrentProfile done, VS=%u PS=%u GS=%u entries,"
-               " eyeShift=%.6f\n",
+               " right eye separation=%.6f convergence=%.4f\n",
                (unsigned)g_ProfileData.VSCRCData.size(),
                (unsigned)g_ProfileData.PSCRCData.size(),
                (unsigned)g_ProfileData.GSCRCData.size(),
-               wiz3D_GetEffectiveEyeShift());
+               frame.eyeSepRight, frame.convergence);
     }
     // Make this device the active NVAPI bridge target so NvApiProxy's
     // Wiz3D_* lookups (via GetProcAddress on S3DWrapperD3D10.dll) start

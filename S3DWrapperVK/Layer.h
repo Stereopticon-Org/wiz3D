@@ -15,6 +15,7 @@
 #include <vulkan/vulkan.h>
 #include <vulkan/vk_layer.h>
 #include <stdint.h>
+#include <string.h>
 #include <vector>
 #include <string>
 #include <deque>
@@ -26,6 +27,7 @@
 #include <spirv/unified1/spirv.hpp11>
 #include "FsPatch.h"
 #include "ProfileVK.h"
+#include "FrameStarts.h"
 
 namespace wiz3d { namespace vk {
 
@@ -180,7 +182,7 @@ namespace wiz3d { namespace vk {
 
 // Resolved like the list above plus the EXT alias, and legitimately null when the game did not enable the
 // extension: extended dynamic state 1-3, vertex input, feedback loop, maintenance5, copy commands 2, semaphore import,
-// external-memory export (Katanga).
+// external-memory export (Katanga), maintenance6's binds and pushes, maintenance4's create-info memory query.
 #define WIZ3D_VK_OPTIONAL_DEVICE_FUNCS(X)        \
     X(GetBufferDeviceAddress)                    \
     X(ResetQueryPool)                            \
@@ -243,7 +245,12 @@ namespace wiz3d { namespace vk {
     X(CreateBufferView)                          \
     X(DestroyBufferView)                         \
     X(ImportSemaphoreWin32HandleKHR)             \
-    X(GetMemoryWin32HandleKHR)
+    X(GetMemoryWin32HandleKHR)                   \
+    X(CmdBindDescriptorSets2)                    \
+    X(CmdPushConstants2)                         \
+    X(CmdPushDescriptorSet2)                     \
+    X(CmdPushDescriptorSetWithTemplate2)         \
+    X(GetDeviceImageMemoryRequirements)
 
 struct InstanceData
 {
@@ -605,6 +612,30 @@ inline int32_t EdgeCropPx(float sep, int32_t width, float mult)
     return px;
 }
 
+// The source columns [x0, x1) the side-by-side blits show of each eye: EdgeCropPx off the left edge, or off the right
+// one under a negative sep. The depth assist lays its statistics out on the same span.
+inline void EdgeCropSpan(float sep, int32_t width, float mult, int32_t* x0, int32_t* x1)
+{
+    const int32_t crop = EdgeCropPx(sep, width, mult);
+    *x0 = sep < 0.f ? 0 : crop;
+    *x1 = sep < 0.f ? width - crop : width;
+}
+
+// DeviceData::cameraZRow: m22 in the low 32 bits, m23 in the high; 0 is none (m23 is never 0 in a projection).
+inline uint64_t PackZRow(float m22, float m23)
+{
+    uint32_t a, b;
+    memcpy(&a, &m22, 4); memcpy(&b, &m23, 4);
+    return ((uint64_t)b << 32) | a;
+}
+inline bool UnpackZRow(uint64_t v, float* m22, float* m23)
+{
+    if (!v) return false;
+    const uint32_t a = (uint32_t)v, b = (uint32_t)(v >> 32);
+    memcpy(m22, &a, 4); memcpy(m23, &b, 4);
+    return *m23 != 0.f;
+}
+
 inline long long PerfNow() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
 inline double PerfMs(long long ticks) { static LARGE_INTEGER f = [] { LARGE_INTEGER v; QueryPerformanceFrequency(&v); return v; }(); return ticks * 1000.0 / (double)f.QuadPart; }
 
@@ -616,6 +647,25 @@ struct PerfScope
     void pause() { held += PerfNow() - t0; }
     void resume() { t0 = PerfNow(); }
     ~PerfScope() { acc.fetch_add(held + (PerfNow() - t0), std::memory_order_relaxed); }
+};
+
+// The stereo values a frame renders with: S3DAPI's frame record (wiz3d::stereo::Snapshot, right eye only) taken once
+// per present by StereoParamsUpdate. The vertex shift, the constants path and the fragment and compute patches all read
+// this one copy (StereoValuesNow), so they cannot disagree within a frame. The left eye is the game's camera.
+struct StereoValues
+{
+    float sep = 0.f;           // e: the right eye's clip separation, 2 * separation; 0 while stereo is off
+    float conv = 0.f;          // c: the convergence rendered with (the published depth-assist one, else the preset's), either sign
+    float convManual = 0.f;    // the active preset's own convergence
+    float p00 = 0.f;           // the camera x scale `eye` divides by: the detected camera's, else VKSeparationScale; 0 for none
+    float eye = 0.f;           // e * c / p00: the right camera's view-space offset along camera right; 0 when p00 is 0
+    float budget = 0.f;        // the auto-convergence budget
+    int   depthAssist = 0;     // DepthAssistMode of the active preset
+    bool  active = false;      // stereo on
+
+    // The right camera's offset for a projection of x scale projP00: e * c / P00. 0 for a P00 that is not positive,
+    // where a site skips its world-space edit (the forward shift still applies).
+    float Eye(float projP00) const { return projP00 > 0.f ? sep * conv / projP00 : 0.f; }
 };
 
 struct DeviceData
@@ -683,7 +733,45 @@ struct DeviceData
     VkDeviceMemory        stereoMemory = VK_NULL_HANDLE;
     float*                stereoMapped = nullptr;
     VkDeviceSize          stereoStride = 256;
-    float                 lastSep = 0.f, lastConv = 0.f, lastEye = 0.f;
+    float                 lastSep = 0.f, lastConv = 0.f, lastEye = 0.f;   // the latest values written for the stereo buffer
+    // This frame's StereoValues, and what the frame being presented was drawn with: the stereo buffer's values at the
+    // present (a change waits for a frame start, StereoParamsFlush), the other members this frame's.
+    std::mutex            stereoValuesLock;
+    StereoValues          stereoNow, stereoPresented;
+    // After init the stereo buffer is written in each graphics queue's own timeline, ahead of that queue's first submit
+    // that starts a frame after a change (StereoParamsFlush), never by the CPU under work in flight: a frame's
+    // shader-path reads then see the snapshot its constants path was patched with at submit. Members 0-4 of each set's
+    // block; under stereoValuesLock.
+    struct StereoBlockWrite { uint32_t offset; float v[5]; };
+    std::vector<StereoBlockWrite> stereoWrites;
+    StereoValues          stereoGenValues;                     // the values stereoWrites hold
+    StereoValues          stereoBufferValues;                  // the values the buffer last received (init's, or a queue's write)
+    uint64_t              stereoGen = 0;                       // bumps with each new stereoWrites
+    std::unordered_map<VkQueue, uint64_t> stereoFlushed;       // the stereoGen each queue last wrote
+    bool                  stereoGpuWrites = false;             // init has written the buffer from the CPU
+    // Frame starts (StereoParamsFlush), under frameStartLock: this present's stereo draws per doubled depth image, the
+    // image with the most in each of the last kSceneDepths presents (the scene's depth; an emulator alternates two),
+    // and the present count at the last submit (any queue's: they share the buffer) that cleared one of those.
+    static constexpr uint32_t kSceneDepths = 8;
+    struct SceneDraws { VkImage image; unsigned draws; };
+    std::mutex            frameStartLock;
+    std::vector<SceneDraws> sceneDraws;
+    VkImage               sceneDepths[kSceneDepths] = {};
+    uint32_t              sceneDepthNext = 0;
+    uint32_t              frameStartAt = UINT32_MAX;           // UINT32_MAX: none yet
+    // The same lock: which submits may change the values (FrameStarts.h), the rule in force (a FrameStarts::Rule,
+    // logged as it changes), the changes each rule let through since the last [stereo N] line, and the trace runs.
+    FrameStarts           frameStarts;
+    int                   frameStartMode = -1;
+    uint32_t              startWrites[4] = {};
+    uint32_t              startStatsAt = 0;                    // the present count at the last [stereo N] line
+    uint32_t              startTraceLeft = 0;                  // presents left in the running trace
+    uint32_t              startTraceAt = 0;                    // the present count the next run starts at, 0: none due
+    uint32_t              startTraceRuns = 0, startSplitTraces = 0;
+    std::string           startWriteLine;                      // the depth events of the last submit the values changed ahead of
+    uint32_t              startWriteFrame = 0;
+    int                   startWriteRule = 0;
+    std::atomic<unsigned> stereoHeldSubmits{0};                // submits that kept the old values for a frame start (any lock)
     // widthSets: right-eye sets per viewport width, member 5 = half of it; the other sets hold 0 there, which leaves
     // those shaders' position alone.
     static constexpr uint32_t kWidthSets = 8;
@@ -760,8 +848,11 @@ struct DeviceData
     // (layout, binding) keys whose range holds a camera block: under `lock`, for the descriptor path, which must never
     // take the constants mutex (a submit holds it across thousands of copies).
     std::unordered_set<uint64_t> cameraKeys;
-    // Camera projection _11 from the constants path: the shader shift matches the inverses' clip scale with it.
+    // Camera projection _11 (the x scale) from the constants path: the P00 the next snapshot's eye offset divides by.
     std::atomic<float> cameraP11{0.f};
+    // The same camera's depth row as depth = m22 + m23 / w (PackZRow); 0 until a projection is found. The depth source
+    // maps stored depth to distance with it.
+    std::atomic<uint64_t> cameraZRow{0};
     // Keys the constants path has given up on: the descriptor path stops recording their ranges.
     std::unordered_set<uint64_t> deadKeys;
     // unpatchedKeys: keys holding a full-screen draw's position matrix that skips its claim, and keys any draw claimed;
@@ -780,10 +871,12 @@ struct DeviceData
     std::unordered_map<uint32_t, VkCommandPool> presentPools;   // by queue family
     std::unordered_map<VkQueue, uint32_t>       queueFamilies;
     std::vector<VkQueueFamilyProperties>        familyProps;    // a game may present from a family with no graphics
+    std::vector<uint32_t>                       createdFamilies;   // the families the game made queues in, once each
     bool          externalMemoryWin32 = false;     // VK_KHR_external_memory_win32 enabled
     bool          externalSemaphoreWin32 = false;  // VK_KHR_external_semaphore_win32 enabled (VKWeaveGpuSync)
     bool          dedicatedImageAliasing = false;  // VK_NV_dedicated_allocation_image_aliasing enabled
     bool          memoryBudget = false;            // VK_EXT_memory_budget enabled (issue #56: dynamic VRAM-aware mirror cap)
+    bool          descriptorBuffers = false;       // VK_EXT_descriptor_buffer enabled: no descriptor set may go into the game's command buffers
     WeaveDevice*  weave = nullptr;
 
     // Per-frame diagnostics
@@ -813,6 +906,14 @@ struct DeviceData
     std::atomic<bool> shadGtHudPhase{false};   // flatUiPasses: from the first display-format pass to the final copy
     // Attachment layouts per render pass (lock held).
     std::unordered_map<VkRenderPass, std::vector<VkAttachmentDescription>> renderPassAtts;
+    // Render passes with an attachment whose stencil layouts differ from its depth ones (lock held): renderPassAtts
+    // holds the depth aspect's only.
+    std::unordered_set<VkRenderPass> separateStencilPasses;
+    // Scene depth for the depth assist and the crosshair (DepthSourceVK.cpp). depthWanted: set at each present when a
+    // depth assist or the laser sight is on and a depth map is known; the passes do nothing for it otherwise.
+    struct DepthSource* depthSource = nullptr;
+    std::atomic<bool> depthWanted{false};
+    std::atomic<unsigned> depthRecordsOpen{0};   // reductions recorded and not yet seen submitted: the submit looks for them
     unsigned statScreenReadFs = 0, statScreenReadPipes = 0;   // FS reading the screen at a clip varying / their pipes
     // Dynamic rendering (Vulkan 1.3 core): passes begun, replayed, kept mono, mono because only
     // some attachments are doubled, mono because suspended/resumed across command buffers.
@@ -903,7 +1004,23 @@ extern const HookEntry g_swapchainHooks[];
 // Module entry points
 bool StereoParamsInit(DeviceData* d);
 void StereoParamsDestroy(DeviceData* d);
-void StereoParamsUpdate(DeviceData* d);              // refresh sep/conv from gInfo
+void StereoParamsUpdate(DeviceData* d);              // once per frame presented (FgNewFrame): take the frame's StereoValues, queue the stereo buffer's write
+// Before a submit of `cbs` on `queue` (lock NOT held): writes the stereo buffer ahead of it in that queue's timeline
+// when the queue has not written the latest values yet and the submit may start a frame (see StereoParams.cpp).
+// Graphics queues only. *written (when given): the values the submit's shader-path reads see (the shift the buffer
+// holds, the other members StereoValuesNow's), which its constants path is patched with too.
+void StereoParamsFlush(DeviceData* d, VkQueue queue, uint32_t cbCount, const VkCommandBuffer* cbs, StereoValues* written = nullptr);
+// A stereo pass of a primary command buffer drew `draws` draws into the doubled depth image `depth` (EndPass).
+void StereoNoteSceneDraws(DeviceData* d, VkImage depth, unsigned draws);
+void StereoForgetImage(DeviceData* d, VkImage image);  // the game destroys it
+// The doubled depth images these command buffers clear (a stereo pass that begins with CLEAR or clears all of its
+// depth, vkCmdClearDepthStencilImage). Lock NOT held.
+// The doubled-depth events of these command buffers in command order (FrameStarts.h), sizes filled in.
+void CmdStateDepthEvents(DeviceData* d, uint32_t count, const VkCommandBuffer* cbs, std::vector<DepthEvent>& out);
+// A command buffer and fence from the queue family's transfer ring (Constants.cpp), fence reset; false when none.
+bool AcquireXfer(DeviceData* d, uint32_t family, VkCommandBuffer* outCb, VkFence* outFence);
+StereoValues StereoValuesNow(DeviceData* d);         // the values this frame renders with
+StereoValues StereoValuesPresented(DeviceData* d);   // the values the frame now being presented was drawn with
 VkDescriptorSet StereoSetForWidth(DeviceData* d, VkDescriptorSet set, uint32_t width);
 uint32_t FindMemoryType(DeviceData* d, uint32_t typeBits, VkMemoryPropertyFlags want, uint32_t preferred);
 
@@ -981,8 +1098,8 @@ struct UsedSet { VkDescriptorSet set; uint32_t dynCount; uint32_t dyn[8]; uint64
                  uint32_t posBinding = UINT32_MAX; };       // claimedKeyRetry: the claimed position binding
 void ConstantsInit(DeviceData* d);
 void ConstantsDestroy(DeviceData* d);
-// Before the real submit.
-void ConstantsSubmit(DeviceData* d, VkQueue queue, uint32_t cbCount, const VkCommandBuffer* cbs);
+// Before the real submit. `values`: what the submit's shader-path reads see (StereoParamsFlush's *written).
+void ConstantsSubmit(DeviceData* d, VkQueue queue, uint32_t cbCount, const VkCommandBuffer* cbs, const StereoValues& values);
 void ConstantsLogStats(DeviceData* d);
 void ConstantsMapMemory(DeviceData* d, VkDeviceMemory mem, VkDeviceSize off, VkDeviceSize size, void* ptr); // lock held
 void ConstantsUnmapMemory(DeviceData* d, VkDeviceMemory mem);                                               // lock held
@@ -1036,6 +1153,7 @@ bool FgOn();
 std::unique_lock<std::mutex> FgQueueLock();   // held around each queue call while DLSS-G runs
 void FgSwapchainMade();
 unsigned FgPresentsPerFrame();
+bool FgNewFrame();   // at each present the layer sees: true once per frame the game drew (always without DLSS-G)
 void FgRegion(uint32_t w, uint32_t h, VkRect2D* r);
 bool FgInputImage(const VkImageCreateInfo& ci);
 bool FgForeignCaller();
@@ -1052,7 +1170,8 @@ inline void StampCommandBuffers(DeviceData* d, VkCommandBuffer* cbs, uint32_t co
     for (uint32_t i = 0; d->setLoaderData && i < count; ++i) d->setLoaderData(d->device, cbs[i]);
 }
 
-void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std::vector<VkSemaphore>& outWait);
+// newFrame: FgNewFrame for this present (the depth assist steps once per frame the game drew).
+void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std::vector<VkSemaphore>& outWait, bool newFrame);
 void CompositeDestroy(DeviceData* d, SwapchainInfo& sc);
 
 // Unified compute-shader composite for every output mode on the compute rail
@@ -1103,23 +1222,87 @@ bool ThreeDVisionFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t
                        VkSemaphore* outDone);
 void ThreeDVisionShutdown(DeviceData* d);
 
-// AutoFocus / LaserSight image correlator (AutoFocusVK.cpp). Records a per-eye
-// ROI CmdCopyImageToBuffer in the main composite cb; a worker thread (owned by
-// the ShiftFinder base in S3DAPI/ImageProcessing) runs the SSE NCC correlator
-// on next-frame readback and feeds UpdateZPS back into
-// gInfo.Input.GetActivePreset()->One_div_ZPS when AutoFocusEnable is on.
-void AutoFocusRecordCopy(DeviceData* d, const void* scKey, SwapchainInfo& scInfo, VkCommandBuffer cb,
-                         VkImage leftImg, VkImage rightImg, uint32_t imageIdx);
-void AutoFocusKick(const void* scKey, uint32_t imageIdx);
-void AutoFocusDestroySwapchain(const void* scKey);
+// Scene depth (DepthSourceVK.cpp): the left eye's depth buffer of the scene pass, reduced on the GPU to a 64 x 36 grid
+// at the end of that pass and read back a few frames later; on calibration frames also rows of both eyes' depth, from
+// which a game with no detected projection gets its depth map (DepthCalibration.h). Lock NOT held for any of these.
+struct DepthPassInfo
+{
+    VkImageView   view;            // the pass's depth attachment
+    VkImageLayout layout;          // the depth aspect's layout after the pass
+    VkImageLayout stencilLayout;   // the stencil aspect's (the same unless the pass says otherwise)
+    bool          store;           // the attachment's contents survive the pass
+    VkRect2D      area;            // render area
+    float         minDepth, maxDepth;   // the viewport depth range most of its draws used
+    float         vpX, vpWidth;    // ... and that viewport's left edge and width (the width the clip shift spans)
+    bool          rangeKnown;      // false: no viewport was seen (a static one), 0..1 is assumed, the render area's width
+    uint32_t      draws;
+    // Why the command buffer rules the dispatch out (CommandBuffer.cpp DepthStateRefusal): its compute bindings or
+    // push constants could not be put back exactly after it, or it would run under the game's conditional rendering.
+    // Null when nothing does. The pass is still tallied, never reduced.
+    const char*   stateRefusal;
+};
+struct DepthRecord { uint32_t slot, frame; bool submitted; };
+enum DepthMapKind { DepthMapNone = 0, DepthMapRow = 1, DepthMapCalibrated = 2 };
+// Whether the game's depth buffer may be used at all: stereo is on for the device and the profile's
+// DepthAssistDepthBuffer allows it. The one decision both the sampled usage added at image creation and the reduction
+// follow; off, the correlator is the depth assist's only source.
+bool DepthSourceAllowed(const DeviceData* d);
+// At the end of a stereo pass in a primary command buffer, after its replay: tallies it, and records the reduction
+// into cb when it is the scene's pass (then true, and *out is what the submit hands back).
+bool DepthSourcePassEnd(DeviceData* d, VkCommandBuffer cb, const DepthPassInfo& p, DepthRecord* out);
+// After a successful submit on `queue` of command buffers holding these records: fences their completion. `values`:
+// what the submit drew with (StereoParamsFlush's *written).
+void DepthSourceSubmitted(DeviceData* d, VkQueue queue, const std::vector<DepthRecord>& recs, const StereoValues& values);
+void DepthSourcePresent(DeviceData* d);                  // once per frame presented (FgNewFrame): picks next frame's pass, collects readbacks
+struct DepthGridSample
+{
+    uint64_t     seq = 0;          // 1, 2, ... per readback
+    float        cells[64 * 36];   // invW, row 0 at the top; 0 sky or nothing nearer
+    float        skyInvW = 0.f;
+    float        mapA = 0.f, mapB = 0.f;          // the map the cells were made with, invW = a + b * stored, composed with
+    float        minDepth = 0.f, maxDepth = 1.f;  // this viewport depth range
+    int          mapKind = 0;      // DepthMapRow (the constants path's projection) or DepthMapCalibrated (measured)
+    StereoValues values;           // what the measured frame was drawn with
+    uint32_t     frame = 0;        // the present count it was recorded in
+};
+bool DepthSourceLatest(DeviceData* d, uint64_t afterSeq, DepthGridSample* out);   // a readback newer than afterSeq
+void DepthSourceForgetImage(DeviceData* d, VkImage image);
+void DepthSourceDestroy(DeviceData* d);
+// CommandBuffer.cpp, lock NOT held, both before the driver's submit returns: the depth records of these command
+// buffers, marked submitted (as they were before the marking, in `out`); and, when that submit failed, the marking
+// undone for the same command buffers in the same order.
+void CmdStateTakeDepthRecords(DeviceData* d, uint32_t count, const VkCommandBuffer* cbs, std::vector<DepthRecord>& out);
+void CmdStateReturnDepthRecords(DeviceData* d, uint32_t count, const VkCommandBuffer* cbs, const std::vector<DepthRecord>& taken);
+
+// The image correlator and the depth-assist loops (AutoFocusVK.cpp), one state per swapchain (keyed by its
+// SwapchainInfo). The correlator runs while a depth assist or the laser sight is on and the depth source has not
+// produced a sample recently: a per-eye ROI copy in the composite cb, a worker thread (the ShiftFinder base in
+// S3DAPI/ImageProcessing) that finds the disparity at the screen centre. DepthAssistPresent runs once per frame the
+// game drew (FgNewFrame: not again for DLSS-G's generated frames) on every present path: it takes the newest sample
+// (depth grid, else correlator), runs auto-convergence or autofocus and the aim depth, and publishes the convergence;
+// nothing is written into the preset.
+void AutoFocusRecordCopy(DeviceData* d, SwapchainInfo& sc, VkCommandBuffer cb, VkImage leftImg, VkImage rightImg, uint32_t imageIdx);
+void AutoFocusKick(DeviceData* d, SwapchainInfo& sc, uint32_t imageIdx);
+void DepthAssistPresent(DeviceData* d, SwapchainInfo& sc);
+float AimDepthFor(DeviceData* d, SwapchainInfo& sc);     // the smoothed aim invW, or 1 / convergence before a sample
+void AutoFocusDestroySwapchain(SwapchainInfo& sc);
 void AutoFocusDestroyAll();
 
-// Laser-sight overlay (LaserSightVK.cpp): procedural crosshair compute
-// dispatch, gated on gInfo.Input.LaserSightEnable, hooked alongside OSD.
-// dst must be in TRANSFER_DST_OPTIMAL before + ends in TRANSFER_DST_OPTIMAL
-// so OSD (which also expects TRANSFER_DST) and the final PRESENT_SRC_KHR
-// transition both see the right layout.
-void LaserSightDraw(DeviceData* d, VkCommandBuffer cb, VkImage dst, uint32_t w, uint32_t h, uint32_t outputMode, VkFormat dstFormat);
+// The laser sight (LaserSightVK.cpp), Ctrl+Num /: a crosshair drawn into each eye's image before composition, at the
+// disparity the world has at the aim depth, so every output mode carries it at that depth. Both images (right may be
+// null) are in `layout` before and after; they need TRANSFER_DST usage. scaleX/scaleY: how many eye pixels one output
+// pixel spans, so the sight keeps its size on screen. Lock held.
+void LaserSightDrawEyes(DeviceData* d, SwapchainInfo& sc, VkCommandBuffer cb, VkImage left, VkImage right,
+                        VkImageLayout layout, uint32_t scaleX, uint32_t scaleY);
+// Frame generation, where no eye image is left to draw into: the sight over an image holding both eyes, after DLSS-G,
+// so real and generated frames alike carry it sharp and nothing interpolates it (LaserSightPlacement.h). `squeezed`:
+// the presented image, each eye squeezed into half of `region` (FrameGenVK.cpp Compose); else the weave's input, the
+// two halves stretched back to `region` and `region` one swapchain width further on. `layout` before and after; the
+// image needs TRANSFER_DST usage. Output pixels are the image's own (no scale). Lock held.
+void LaserSightDrawPair(DeviceData* d, SwapchainInfo& sc, VkCommandBuffer cb, VkImage image, VkImageLayout layout,
+                        const VkRect2D& region, bool squeezed);
+uint32_t LaserSightScaleX(uint32_t outputMode);
+uint32_t LaserSightScaleY(uint32_t outputMode);
 void LaserSightDestroy(DeviceData* d);
 
 // 0.4.5: release the per-eye motion-vector twin scratch for DLSS-SR

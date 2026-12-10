@@ -301,6 +301,8 @@ bool KatangaFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t idx,
     if (preCount == 2u) pre[1] = pre[2];
     d->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                           0, 0, nullptr, 0, nullptr, preCount, pre);
+    // The laser sight into each eye (by eye, not by the halves they go to) before the copies.
+    LaserSightDrawEyes(d, sc, cb, left, gInfo.Input.StereoActive ? right : VK_NULL_HANDLE, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 1, 1);
 
     VkImageCopy copyL = {};
     copyL.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };

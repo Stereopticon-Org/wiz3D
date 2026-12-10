@@ -14,12 +14,14 @@ namespace wiz3d { namespace vk {
 
 struct VkSwitches
 {
-    float VKSeparationScale       = 1.0f;   // sep scale (clip units per unit w) until a projection gives one
+    // Stand-in camera P00 (x scale) for the right camera's offset e*c/P00 while the constants path has found no camera;
+    // it scales no separation. 0 or less: no offset until a camera is found.
+    float VKSeparationScale       = 1.0f;
     bool  VKSkipUnitW             = true;   // vertices with w within VKUnitWEpsilon of 1 keep the left eye's x
     float VKNearClamp             = 0.0f;   // floor on w in the shift, as a fraction of convergence; 0 = none
     float VKViewModelClipZ        = 0.0f;   // <VKViewModel ClipZ>: clip z above it is the first-person weapon; 0 = none
-    float VKViewModelSep          = 1.0f;   // ... Scale (or Sep): its sep scale
-    float VKViewModelConv         = 1.0f;   // ... Scale (or Conv): its convergence scale
+    float VKViewModelSep          = 1.0f;   // ... Scale (or Sep): multiplies its clip separation e
+    float VKViewModelConv         = 1.0f;   // ... Scale (or Conv): multiplies its convergence
     bool  VKTileListsLeft         = false;  // FS tile lookups (FragCoord / tile size) read the left eye's tile lists
     bool  VKScreenMarch           = false;  // FS screen marches toward a left-camera projected point end at this eye's
     bool  VKDoubleStorageImages   = true;   // storage-only images (compute outputs) get a right-eye sibling
@@ -38,7 +40,7 @@ struct VkSwitches
     bool  VKMaskMatrixSpan        = true;   // a claimed register anywhere in a matrix claims the whole matrix
     bool  VKDoubleArrayImages     = true;   // layered images get a right-eye sibling
     bool  VKMixedFramebufferMono  = true;   // a framebuffer with some attachments refused a sibling stays mono
-    bool  VKMajorityP11           = true;   // the self-shift scale is the P11 most claimed ranges use
+    bool  VKMajorityP11           = true;   // the camera P00 of the eye offset is the P11 most claimed ranges use
     bool  VKChainThroughBitcast   = true;   // the position-chain walk passes through bitcasts and integer ops
     bool  VKDynamicRendering      = false;  // dynamic rendering, extended dynamic state and "2" commands replay
     bool  VKBufferTwins           = false;  // GPU-only and sparse buffers get right-eye twins (StereoBuffers.cpp)

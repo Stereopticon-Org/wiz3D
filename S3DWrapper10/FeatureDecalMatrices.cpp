@@ -118,7 +118,7 @@ public:
                        vertex ? "box-to-clip" : "SV_Position-to-decal", slot, base, entries);
     }
 
-    // Vertex: each box-to-clip takes the camera's clip shift, x += b*w - p00*d. Pixel: the right pixel stands for the
+    // Vertex: each box-to-clip takes the camera's clip shift, x += b*w - b*C (b = e). Pixel: the right pixel stands for the
     // left one at px + (W/2)*(-b + b*C/w), 1/w from device z by the scene projection's z row.
     bool EditRightConstants(Context11Proxy& ctx, const std::string& cbuffer, unsigned char* data, size_t size) override
     {
@@ -129,11 +129,9 @@ public:
         if (!a || a->size() < 4 || cbuffer != "cb" + std::to_string((*a)[1])) return false;
         const bool vertex = (*a)[0] != 0;
         const int base = (*a)[2], entries = (*a)[3];
-        const float eyeShift = wiz3D_GetEffectiveEyeShift() * ctx.EyeShiftSign();
-        const float p00 = ctx.CameraP00() > 0.f ? ctx.CameraP00() : stereo::SceneP00();
-        if (eyeShift == 0.f) return false;
-        if (!(p00 > 0.f)) { ++m_noCamera; ctx.RetryEdit(); return false; }
-        const float conv = stereo::Convergence(), b = eyeShift * p00, d = eyeShift * conv;
+        const float b = ctx.DrawEyeSep(false);
+        if (b == 0.f) return false;
+        const float conv = ctx.DrawConvergence(ctx.EditAtDispatch());
         float k1 = 0.f, kz = 0.f;
         if (!vertex)
         {
@@ -156,7 +154,7 @@ public:
             if (vertex)
             {
                 for (int k = 0; k < 4; ++k) r[k * 4] += b * r[k * 4 + 3];
-                r[12] -= p00 * d;
+                r[12] -= b * conv;
             }
             else
                 for (int c = 0; c < 4; ++c) { r[8 + c] += kz * r[c]; r[12 + c] += k1 * r[c]; }

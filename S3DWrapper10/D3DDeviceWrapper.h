@@ -242,8 +242,7 @@ private:
 	DWORD											m_MainThreadId;
 	D3DXMATRIX										m_TransformBeforeViewport[2];
 
-	//--- per device laser sight data and auto-focus camera control ---
-	AutoFocus										m_AutoFocus;
+	//--- per device laser sight data ---
 	LaserSight										m_LaserSight;
 
 #pragma region CommandBuffering

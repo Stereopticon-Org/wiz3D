@@ -358,24 +358,34 @@ void OSDRenderer9::TickFrame()
         m_lastFpsSample = now;
     }
 
+    // The popup fires on what the user sets, never on the published depth-assist convergence.
     const CameraPreset* p = gInfo.Input.GetActivePreset();
-    const float stereoBase  = p ? p->StereoBase   : 0.f;
-    const float oneDivZPS   = p ? p->One_div_ZPS  : 0.f;
+    const float separation  = gInfo.Input.Separation;
+    const float convergence = p ? p->Convergence : 0.f;
+    const int   depthAssist = p ? p->DepthAssist : 0;
+    const float budget      = gInfo.Input.AutoConvergenceBudget;
     const bool  swapEyes    = gInfo.Input.SwapEyes != 0;
     const unsigned preset   = gInfo.Input.ActivePreset;
     if (m_lastActivePreset == (unsigned)-1) {
         m_lastActivePreset = preset;
-        m_lastStereoBase   = stereoBase;
-        m_lastOneDivZPS    = oneDivZPS;
+        m_lastSeparation   = separation;
+        m_lastConvergence  = convergence;
+        m_lastDepthAssist  = depthAssist;
+        m_lastBudget       = budget;
         m_lastSwapEyes     = swapEyes;
-    } else if (preset != m_lastActivePreset ||
-               stereoBase != m_lastStereoBase ||
-               oneDivZPS  != m_lastOneDivZPS  ||
-               swapEyes   != m_lastSwapEyes) {
+    } else if (preset      != m_lastActivePreset ||
+               separation  != m_lastSeparation   ||
+               convergence != m_lastConvergence  ||
+               depthAssist != m_lastDepthAssist  ||
+               budget      != m_lastBudget       ||
+               swapEyes    != m_lastSwapEyes) {
         NoteSettingChanged();
+        m_settingChangedSinceRender = true;
         m_lastActivePreset = preset;
-        m_lastStereoBase   = stereoBase;
-        m_lastOneDivZPS    = oneDivZPS;
+        m_lastSeparation   = separation;
+        m_lastConvergence  = convergence;
+        m_lastDepthAssist  = depthAssist;
+        m_lastBudget       = budget;
         m_lastSwapEyes     = swapEyes;
     }
 }
@@ -457,37 +467,18 @@ void OSDRenderer9::BuildSaveToastText(wchar_t* line1, size_t cap1,
     _snwprintf_s(line2, cap2, _TRUNCATE, L"%hs", s.flashLeaf);
 }
 
-// Status: "wiz3D | Preset N | Sep X% | Conv ±X.XX | Screen Plane X.XX [| AutoFocus] [| EyesSwapped]"
-// Mirror of DX11 OSDRenderer::BuildStatusText -- content layer kept in sync so
-// the user sees the same strip across DX9 and DX11 StereoInjector paths.
-// 0.5.0 relabel: "Conv" now reports ConvergenceShift (the actual convergence
-// offset term); the per-preset focal-plane depth (1/One_div_ZPS) is relabeled
-// "Screen Plane" per standard stereo-rendering vocabulary (zero-parallax depth).
+// Status: "wiz3D   |   " and the line every backend shares (wiz3d::stereo::FormatOsdStatusW), which names the preset,
+// separation, convergence, depth assist and swapped eyes.
 void OSDRenderer9::BuildStatusText(wchar_t* out, size_t cap) const
 {
-    const CameraPreset* p = gInfo.Input.GetActivePreset();
-    const int presetIdx = (int)gInfo.Input.ActivePreset + 1;
-    const float sepPercent    = p ? (p->StereoBase / 0.008f) : 0.f;
-    const float screenPlane   = (p && p->One_div_ZPS != 0.f) ? (1.f / p->One_div_ZPS) : 0.f;
-    const float convShift     = gInfo.Input.ConvergenceShift;
-    const bool af = p && p->AutoFocusEnable;
-    if (af && gInfo.Input.SwapEyes) {
-        _snwprintf_s(out, cap, _TRUNCATE,
-                     L"wiz3D   |   Preset %d   |   Sep %.0f%%   |   Conv %+.2f   |   Screen Plane %.2f   |   AutoFocus   |   Eyes Swapped",
-                     presetIdx, sepPercent, convShift, screenPlane);
-    } else if (af) {
-        _snwprintf_s(out, cap, _TRUNCATE,
-                     L"wiz3D   |   Preset %d   |   Sep %.0f%%   |   Conv %+.2f   |   Screen Plane %.2f   |   AutoFocus",
-                     presetIdx, sepPercent, convShift, screenPlane);
-    } else if (gInfo.Input.SwapEyes) {
-        _snwprintf_s(out, cap, _TRUNCATE,
-                     L"wiz3D   |   Preset %d   |   Sep %.0f%%   |   Conv %+.2f   |   Screen Plane %.2f   |   Eyes Swapped",
-                     presetIdx, sepPercent, convShift, screenPlane);
-    } else {
-        _snwprintf_s(out, cap, _TRUNCATE,
-                     L"wiz3D   |   Preset %d   |   Sep %.0f%%   |   Conv %+.2f   |   Screen Plane %.2f",
-                     presetIdx, sepPercent, convShift, screenPlane);
+    const wchar_t prefix[] = L"wiz3D   |   ";
+    const size_t prefixLen = _countof(prefix) - 1;
+    if (cap <= prefixLen) {
+        if (cap) out[0] = L'\0';
+        return;
     }
+    wcscpy_s(out, cap, prefix);
+    wiz3d::stereo::FormatOsdStatusW(out + prefixLen, cap - prefixLen, L"   |   ");
 }
 
 void OSDRenderer9::BuildFpsText(wchar_t* out, size_t cap) const
@@ -548,15 +539,21 @@ void OSDRenderer9::Render(IDirect3DDevice9* device, UINT bbW, UINT bbH,
     if (!wantStatus && !wantFps && !wantHelp && !wantHunter && !wantToast) return;
 
     if (wantStatus) {
-        wchar_t text[128];
+        // The text also changes with the published depth-assist convergence, which can move every frame: that alone
+        // re-renders the texture at most every 250 ms. A setting change re-renders it at once.
+        wchar_t text[256];
         BuildStatusText(text, _countof(text));
-        if (wcscmp(text, m_lastStatus) != 0) {
+        const ULONGLONG now = GetTickCount64();
+        if (wcscmp(text, m_lastStatus) != 0 &&
+            (m_settingChangedSinceRender || m_lastStatus[0] == L'\0' || now - m_lastStatusRender >= 250)) {
             TexSlot& s = m_slots[(int)Slot::Status];
             s.Clear();
             RECT textRect = { 12, 4, s.w - 12, s.h - 4 };
             s.DrawTextLine(text, textRect, m_fontStatus.font, RGB(255, 255, 255),
                            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
             wcscpy_s(m_lastStatus, text);
+            m_lastStatusRender = now;
+            m_settingChangedSinceRender = false;
         }
     }
 
@@ -586,11 +583,10 @@ void OSDRenderer9::Render(IDirect3DDevice9* device, UINT bbW, UINT bbH,
         static const Row rows[] = {
             { TOGGLE_STEREO,              (EventId)-1,                L"Toggle stereo on / off" },
             { INCREASE_STEREOBASE,        DECREASE_STEREOBASE,        L"Separation (depth strength)" },
-            { INCREASE_ZPS,               DECREASE_ZPS,               L"Screen Plane (zero-parallax depth)" },
-            { INCREASE_CONVERGENCE_SHIFT, DECREASE_CONVERGENCE_SHIFT, L"Convergence (quick offset)" },
-            { INCREASE_CONVERGENCE_SHIFT_FINE, DECREASE_CONVERGENCE_SHIFT_FINE, L"Convergence fine (5x smaller step)" },
+            { INCREASE_ZPS,               DECREASE_ZPS,               L"Convergence (zero-parallax distance)" },
+            { INCREASE_CONVERGENCE_SHIFT, DECREASE_CONVERGENCE_SHIFT, L"Auto-convergence budget" },
             { SET_PRESET_1,               SET_PRESET_3,               L"Preset Low / Default / Strong" },
-            { TOGGLE_AUTOFOCUS,           (EventId)-1,                L"Toggle auto-focus" },
+            { TOGGLE_AUTOFOCUS,           (EventId)-1,                L"Depth assist: auto-convergence / auto-focus / off" },
             { TOGGLE_LASER_SIGHT,         (EventId)-1,                L"Toggle laser-sight crosshair" },
             { SCREENSHOT,                 (EventId)-1,                L"Stereo screenshot" },
             { TOGGLE_HOTKEY,              (EventId)-1,                L"Toggle this hotkey list" },

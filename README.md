@@ -607,26 +607,27 @@ In-game hotkeys for adjusting stereo on the fly. All bindings are remappable in 
 | Key | Action |
 | --- | ------ |
 | `Numpad *` | Toggle stereo 3D on/off |
-| `Numpad +` | Increase separation (stereo depth / eye distance) |
-| `Numpad -` | Decrease separation (stereo depth / eye distance) |
-| `Shift+Numpad +` | Increase convergence (push parallax plane further away) |
-| `Shift+Numpad -` | Decrease convergence (pull parallax plane closer) |
-| `Numpad /` | Toggle auto-focus (auto-adjusts convergence based on scene depth) |
-| `Numpad 7` / `8` / `9` | Switch between three saved stereo presets |
+| `Numpad +` | Increase separation (depth strength, one value per game) by 0.25% of the screen width |
+| `Numpad -` | Decrease separation (depth strength) by 0.25% of the screen width |
+| `Shift+Numpad +` | Increase convergence (push the screen plane further away; the background's depth does not change) |
+| `Shift+Numpad -` | Decrease convergence (pull the screen plane closer) |
+| `Numpad /` | Cycle depth assist: auto-convergence (default; pulls the screen plane in when something comes too close) → autofocus (keeps the centre of the screen at its depth) → off |
+| `Numpad 7` / `8` / `9` | Switch between three convergence presets: the game's tuned convergence (or 10), half of it, double of it. Games start on `7` |
 | `Ctrl+F8` | Swap left/right eyes (for inverted setups) |
 | `Shift+Numpad *` | Open the on-screen wizard overlay |
 | `Shift+F1` | Toggle on-screen hotkey hints |
 | `Ctrl+F1` | Toggle status strip + FPS counter |
-| `Ctrl+Numpad /` | Toggle laser sight (crosshair anchored at screen depth) |
+| `Ctrl+Numpad /` | Toggle laser sight (crosshair at the depth of the surface under it) |
 | `Ctrl+Numpad 0` | **ShaderHunter**: enter / exit hunt mode (DX9 + DX11) — see [Profile Building & Shader Fixes](#profile-building--shader-fixes) |
 | `Numpad 1` / `Numpad 2` | Hunt-mode only: cycle previous / next (flashes the current selection on/off at 2 Hz) |
 | `Numpad 3` | Hunt-mode only: capture the currently selected shader to `wiz3D_Shaders\<Game>\Hunter\` |
 | `Numpad 4` | Hunt-mode only (DX11): force-mono the selected CRC and persist to `UserProfile.xml`; press again on the same CRC to un-mono |
 | `Numpad 5` | Hunt-mode only (DX11): toggle hunt granularity between CRC-level (default) and Draw-level — cycle individual draws of the selected CRC |
-| `Alt+Numpad +/-` | Convergence (quick comfort offset) |
-| `Ctrl+Alt+Numpad +/-` | Convergence fine (5x smaller step) |
-| `Ctrl+F5` | Reload `BaseProfile.xml` live (apply profile edits without restarting the game) |
+| `Alt+Numpad +/-` | Auto-convergence budget: how far the nearest object may pop out before auto-convergence pulls the screen plane in (0.25% steps, default 2.5%) |
+| `Ctrl+F5` | Reload `BaseProfile.xml` live (apply profile edits without restarting the game) and reset the presets to their loaded values |
 | `Ctrl+F12` | Save a stereo screenshot to `My Pictures\wiz3D Screenshots\<Game>\` (default format `.png`; pick PNG/PNS/JPEG/JPS/BMP/DDS via `<ScreenshotType>` in `wiz3D_Config.xml`). Moved off PrtScn in 0.4.3 (issue #49) so Steam / Windows Shift+S / MSI Afterburner don't fight us for the key |
+
+Separation is the disparity of the far background as a percentage of the screen width (default 5%), the same in every game and at any field of view, and one value per game. Convergence is the distance of the screen plane, in the game's units, one per preset. Auto-convergence is on by default; press `Numpad /` twice to turn it off for the current preset. An older `UserProfile.xml` keeps its convergences but its separation starts at the default. Details: [Hotkeys](wiki/Hotkeys.md) and [Profiles](wiki/Profiles.md).
 
 ---
 

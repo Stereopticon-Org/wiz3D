@@ -34,8 +34,13 @@ those two variables set instead of the proxy. The launch scripts are in `wiki/AP
 - **On-screen display and screenshot**: the DX9/DX11 status strip, FPS counter and hotkey list are drawn over the final
   image (`OSDRendererVK.cpp`), and Ctrl+F12 writes both eyes at full size, taken before the composite
   (`ScreenshotVK.cpp`).
-- **Separation and convergence** follow DX11: `sep = StereoBase * One_div_ZPS` scaled by the camera's P11, and
-  `conv = 1 / One_div_ZPS` at either sign (`StereoParams.cpp`). Changed inputs are saved five seconds after the last change.
+- **Separation and convergence** are the clip-space pair (`Shared/StereoControls.h`), read once per frame the
+  game drew (not again for frames DLSS-G generates) from S3DAPI's frame record (`StereoParamsUpdate`,
+  `StereoValuesNow`): the left eye is the game's camera, the right gets `sep = e = 2 * separation` (the separation
+  with the sign of the active preset's convergence) and `conv = c` (the depth-assist convergence when one is
+  published, at either sign), the same in every draw whatever its projection. Patches that rebuild positions move the right camera by
+  `eye = e * c / P00` along camera right, P00 being the camera's x scale the constants path found, or
+  `VKSeparationScale` until it finds one. Changed inputs are saved five seconds after the last change.
 - **DLSS-SR** gets a right-eye twin feature with its own history at the NGX exports (`NgxVK.cpp`). Its motion vectors are
   the ones replayed for the right eye, or a shifted copy of the left's where the image has no right-eye sibling.
 - **DLSS-G** over Streamline gets both eyes squeezed into one image, depth and motion too (`FrameGenVK.cpp`). Each present
@@ -48,7 +53,8 @@ Screen passes rebuild positions from camera matrices in uniform buffers, which t
 submit the layer reads the uniform ranges of the bound sets through the game's own mapping, learns camera blocks per
 (set layout, binding), and gives each such buffer a sibling the right eye's sets bind (`Constants.cpp`):
 
-- The right projection is `P' = P` with the shader shift built in: `P'[8] += P00*e/C` and `P'[12] -= P00*e`.
+- The right projection is `P' = P` with the shader shift built in: `P'[8] += e` (times the sign of w) and
+  `P'[12] -= e*C`. A reconstruction basis or unit camera block takes the same eye from its own x scale.
 - With `K = P^-1 P'`, a world-to-clip matrix becomes `M*K` and a clip-to-world matrix `K^-1*M`; view-space matrices and
   the camera position stay the game's, so everything the layer cannot reach still agrees between the eyes.
 - A draw positioned through a matrix *claims* the registers it multiplies by, and only claimed projections are

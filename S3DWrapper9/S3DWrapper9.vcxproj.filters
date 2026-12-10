@@ -37,6 +37,12 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="DepthAssist9.h">
+      <Filter>StereoRenderer</Filter>
+    </ClInclude>
+    <ClInclude Include="DepthGrid9.h">
+      <Filter>StereoRenderer</Filter>
+    </ClInclude>
     <ClInclude Include="atiqbstereo.h">
       <Filter>Presenter</Filter>
     </ClInclude>
@@ -340,6 +346,9 @@
     <ClCompile Include="BaseStereoRenderer_Main.cpp">
       <Filter>StereoRenderer</Filter>
     </ClCompile>
+    <ClCompile Include="BaseStereoRenderer_DepthAssist.cpp">
+      <Filter>StereoRenderer</Filter>
+    </ClCompile>
     <ClCompile Include="BaseStereoRenderer_Modified.cpp">
       <Filter>StereoRenderer</Filter>
     </ClCompile>
@@ -398,6 +407,9 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="S3DWrapperD3D9.def">
+      <Filter>Main</Filter>
+    </None>
+    <None Include="res\DepthGrid.psh">
       <Filter>Main</Filter>
     </None>
   </ItemGroup>

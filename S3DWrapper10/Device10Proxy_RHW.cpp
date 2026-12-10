@@ -17,6 +17,7 @@
 #include "Buffer10Proxy.h"
 #include "../S3DAPI/GlobalData.h"
 #include "../S3DAPI/ShaderProfileData.h"
+#include "StereoState.h"         // the right eye's separation and convergence
 #include "../S3DAPI/StereoAPIInternal.h"
 #include "ShaderHunter.h"
 #include "ShaderPatch11.h"       // PatchShader -- SM4/SM5 DXBC patcher, works for DX10 too
@@ -169,8 +170,8 @@ void Device10Proxy::ApplySnapshotRightCBs10(const DrawSnapshot10& snap)
 {
     if (snap.skipStereo || snap.rightCBs.empty()) return;
 
-    const float eyeShift = wiz3D_GetEffectiveEyeShift();
-    const float conv     = 0.f;
+    const float eyeShift = stereo::EyeSep();
+    const float conv     = stereo::Convergence();
 
     for (const auto& e : snap.rightCBs)
     {
@@ -191,7 +192,8 @@ void Device10Proxy::ApplySnapshotRightCBs10(const DrawSnapshot10& snap)
         {
             m_editScratch10.assign(b->Shadow().begin(), b->Shadow().end());
             // Apply projection-matrix eye-shift heuristic (same as Option B
-            // fallback). The 37 features would layer on top here on DX11.
+            // fallback): the forward shift x += e * (w - c) on each hit. The
+            // 37 features would layer on top here on DX11.
             if (eyeShift != 0.f && !m_editScratch10.empty())
             {
                 constexpr size_t kMat4Bytes = 16 * sizeof(float);
@@ -204,7 +206,7 @@ void Device10Proxy::ApplySnapshotRightCBs10(const DrawSnapshot10& snap)
                     if (f[15] != 0.f) continue;
                     if (f[0]  == 0.f) continue;
                     if (f[5]  == 0.f) continue;
-                    f[8] += eyeShift * f[0];
+                    stereo::ShiftMatrix(f, false, eyeShift, conv);
                 }
             }
             m_real->UpdateSubresource(sibling, 0, nullptr,
@@ -247,8 +249,8 @@ void Device10Proxy::EditRightCBs10()
         !(infos[ST10_PS] && !infos[ST10_PS]->rightCBs.empty()))
         return;
 
-    const float eyeShift = wiz3D_GetEffectiveEyeShift();
-    const float conv     = 0.f;  // DX10 doesn't yet track convergence separately
+    const float eyeShift = stereo::EyeSep();
+    const float conv     = stereo::Convergence();
 
     for (int s = 0; s < ST10_COUNT; ++s)
     {
@@ -285,7 +287,7 @@ void Device10Proxy::EditRightCBs10()
                         if (f[15] != 0.f) continue;
                         if (f[0]  == 0.f) continue;
                         if (f[5]  == 0.f) continue;
-                        f[8] += eyeShift * f[0];
+                        stereo::ShiftMatrix(f, false, eyeShift, conv);
                     }
                 }
 
@@ -539,10 +541,9 @@ void Device10Proxy::UnbindClipSpaceShift10()
 bool Device10Proxy::BindFixedDepth10(const ShaderAnalysis11Result* info, StageIdx10 st, float depth)
 {
     if (!info || st != ST10_VS) return false;
-    const float eyeShift = wiz3D_GetEffectiveEyeShift();
-    // Simplified vs DX11: no per-shader multiplier or EyeShiftSign (features
-    // own those on DX11). We approximate by taking eyeShift * depth directly.
-    const float k[4] = { eyeShift * depth, 0.f, 0.f, 0.f };
+    // The profile's value times the right eye's clip separation, as on DX11
+    // (without its per-shader Multiplier; DX10 has no features to flip it).
+    const float k[4] = { stereo::EyeSep() * depth, 0.f, 0.f, 0.f };
     return BindTwin10(this, m_real, m_real, info, /*tag=*/3, FixedDepthPlan(), k, 4,
                       m_twinStage10, m_twinSavedSlot10, m_twinSavedVS10, m_twinSavedCB10,
                       m_twinCB10, m_vsTwinsLock10, m_vsTwins10);
@@ -585,8 +586,7 @@ bool Device10Proxy::BindShiftUV10(const ShaderAnalysis11Result* info, StageIdx10
 {
     if (!info || st != ST10_VS) return false;
     if (outputReg < 0 || component < 0 || component > 3) return false;
-    const float eyeShift = wiz3D_GetEffectiveEyeShift();
-    const float k[4] = { eyeShift * amount, 0.f, 0.f, 0.f };
+    const float k[4] = { stereo::EyeSep() * amount, 0.f, 0.f, 0.f };
     return BindTwin10(this, m_real, m_real, info, /*tag=*/5,
                       ShiftUVPlan((unsigned)outputReg, (unsigned)component), k, 4,
                       m_twinStage10, m_twinSavedSlot10, m_twinSavedVS10, m_twinSavedCB10,

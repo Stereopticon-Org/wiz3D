@@ -1,0 +1,92 @@
+#version 450
+// The scene depth reduced to a 64 x 36 grid for the depth assist and the crosshair (DepthSourceVK.cpp). One workgroup
+// per cell; each cell gets the smallest and largest stored depth inside it, over the pass's render area. The CPU maps
+// both through invW = a + b * depth and keeps the larger, which is the cell's nearest thing whichever way the game's
+// depth runs: the map is a straight line, so its maximum over a cell is at one of the two extremes.
+//
+// With -DROWS: the calibration rows instead (DepthCalibration.h). Row r, sample i is texel origin + (i, r) * step of
+// the left eye's depth (binding 0) and of the right eye's (binding 2, the same subresource of the sibling), written as
+// one (left, right) pair after the grid's cells. One invocation per sample, 64 per workgroup, a row per workgroup row.
+//
+// Compiled four times by glslangValidator -V --target-env vulkan1.0: as is (--vn kDepthReduceCompSpv), with
+// -DMULTISAMPLE (--vn kDepthReduceMsCompSpv), which reads sample 0 of a multisampled depth buffer, with -DROWS
+// (--vn kDepthRowsCompSpv) and with -DROWS -DMULTISAMPLE (--vn kDepthRowsMsCompSpv).
+
+#ifdef ROWS
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#else
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+#endif
+
+#ifdef MULTISAMPLE
+layout(set = 0, binding = 0) uniform sampler2DMS depthTex;
+#ifdef ROWS
+layout(set = 0, binding = 2) uniform sampler2DMS rightTex;
+#endif
+#else
+layout(set = 0, binding = 0) uniform sampler2D depthTex;
+#ifdef ROWS
+layout(set = 0, binding = 2) uniform sampler2D rightTex;
+#endif
+#endif
+
+#ifdef ROWS
+
+// One slot of the readback buffer (the dynamic offset picks it): the rows' pairs start at `base`, after the cells.
+layout(set = 0, binding = 1, std430) writeonly buffer Rows { vec2 v[]; } o;
+
+layout(push_constant) uniform Params {
+    ivec2 origin;   // the first row's first texel
+    ivec2 step;     // texels from one sample to the next, and from one row to the next
+    uint  count;    // samples per row
+    uint  rows;
+    uint  base;     // the first pair's index in the slot
+} u;
+
+void main()
+{
+    const uint i = gl_GlobalInvocationID.x, r = gl_WorkGroupID.y;
+    if (i >= u.count || r >= u.rows) return;
+    const ivec2 p = u.origin + ivec2(int(i) * u.step.x, int(r) * u.step.y);
+    o.v[u.base + r * u.count + i] = vec2(texelFetch(depthTex, p, 0).r, texelFetch(rightTex, p, 0).r);   // level 0, or sample 0
+}
+
+#else
+
+// One slot of the readback buffer (the dynamic offset picks it): per cell (min, max) stored depth; max < min where the
+// cell holds no pixel.
+layout(set = 0, binding = 1, std430) writeonly buffer Cells { vec2 cell[]; } o;
+
+layout(push_constant) uniform Params {
+    ivec2 areaOffset;   // the pass's render area, clamped to the image
+    ivec2 areaExtent;
+    uvec2 grid;         // 64 x 36
+} u;
+
+shared vec2 red[64];
+
+void main()
+{
+    const uvec2 c = gl_WorkGroupID.xy;
+    const uint lid = gl_LocalInvocationIndex;
+    const ivec2 x0 = u.areaOffset + ivec2((c * uvec2(u.areaExtent)) / u.grid);
+    const ivec2 x1 = u.areaOffset + ivec2(((c + 1u) * uvec2(u.areaExtent)) / u.grid);
+    float mn = 3.0e38, mx = -3.0e38;
+    for (int y = x0.y + int(gl_LocalInvocationID.y); y < x1.y; y += 8)
+        for (int x = x0.x + int(gl_LocalInvocationID.x); x < x1.x; x += 8)
+        {
+            const float dz = texelFetch(depthTex, ivec2(x, y), 0).r;   // level 0 of the view, or sample 0
+            mn = min(mn, dz);
+            mx = max(mx, dz);
+        }
+    red[lid] = vec2(mn, mx);
+    barrier();
+    for (uint s = 32u; s > 0u; s >>= 1)
+    {
+        if (lid < s) red[lid] = vec2(min(red[lid].x, red[lid + s].x), max(red[lid].y, red[lid + s].y));
+        barrier();
+    }
+    if (lid == 0u) o.cell[c.y * u.grid.x + c.x] = red[0];
+}
+
+#endif

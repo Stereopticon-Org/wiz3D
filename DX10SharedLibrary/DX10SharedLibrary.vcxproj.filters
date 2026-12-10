@@ -1636,6 +1636,18 @@
     <ClInclude Include="..\S3DWrapper10\LaserSight.h">
       <Filter>Features</Filter>
     </ClInclude>
+    <ClInclude Include="..\S3DWrapper10\ShiftFinderD3D10.h">
+      <Filter>Features</Filter>
+    </ClInclude>
+    <ClInclude Include="..\S3DWrapper10\SceneDepth11.h">
+      <Filter>Features</Filter>
+    </ClInclude>
+    <ClInclude Include="..\S3DWrapper10\DepthAssist.h">
+      <Filter>Features</Filter>
+    </ClInclude>
+    <ClInclude Include="..\S3DWrapper10\StereoState.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="..\S3DWrapper10\QBSHeaders\AmdDxExt.h">
       <Filter>QBSHeaders</Filter>
     </ClInclude>

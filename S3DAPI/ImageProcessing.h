@@ -68,8 +68,10 @@ protected:
 	UINT		m_ShiftFindingFrame;
 
 	//--- separate thread for shift searching. one thread per SC.  ---
+	//--- FindShift clears m_bThreadReady and signals m_hWakeEvent (auto-reset); the worker sets it when done ---
 	LONG		m_bThreadReady;
 	HANDLE		m_hThread;
+	HANDLE		m_hWakeEvent;
 	LONG		m_bStopThread;
 	bool		m_bDeviceIsMultithreaded;
 	friend		DWORD WINAPI FindShiftThread(ShiftFinder* lpvParam);
@@ -88,20 +90,4 @@ private:
 	TCHAR		m_DataPath[MAX_PATH];
 	bool		m_bWriteStats;
 #endif
-};
-
-class S3DAPI_API AutoFocus
-{
-public:
-	AutoFocus()
-	{
-		m_PreviousCallTime.QuadPart = 0;
-		m_CallTimeDelta.QuadPart    = 0; 
-	}
-	float UpdateZPS(ShiftFinder* pShift, CameraPreset* camera);
-
-protected:
-	//--- time delta between subsequent UpdateZPS() calls ---
-	LARGE_INTEGER m_PreviousCallTime;
-	LARGE_INTEGER m_CallTimeDelta;
 };

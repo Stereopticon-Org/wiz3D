@@ -129,6 +129,7 @@
     <ClCompile Include="KatangaVK.cpp" />
     <ClCompile Include="LaserSightVK.cpp" />
     <ClCompile Include="AutoFocusVK.cpp" />
+    <ClCompile Include="DepthSourceVK.cpp" />
     <ClCompile Include="OSDRendererVK.cpp" />
     <ClCompile Include="ShaderHunterVK.cpp" />
     <ClCompile Include="ScreenshotVK.cpp" />
@@ -145,6 +146,9 @@
     <ClInclude Include="FsPatch.h" />
     <ClInclude Include="ProfileVK.h" />
     <ClInclude Include="FamilyVK.h" />
+    <ClInclude Include="LaserSightPlacement.h" />
+    <ClInclude Include="DepthCalibration.h" />
+    <ClInclude Include="FrameStarts.h" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="app.rc" />
@@ -156,10 +160,12 @@
     <None Include="osd.frag" />
     <None Include="osd_compute.comp" />
     <None Include="composite.comp" />
+    <None Include="depth_reduce.comp" />
     <None Include="OsdVert.inc" />
     <None Include="OsdFrag.inc" />
     <None Include="OsdCompute.inc" />
     <None Include="CompositeComp.inc" />
+    <None Include="DepthReduceComp.inc" />
     <None Include="README.md" />
   </ItemGroup>
   <ItemGroup>

@@ -43,13 +43,10 @@ template <VIEWINDEX view>
 HRESULT CBaseStereoRenderer::ModifyVSMatricesWVP()
 {
 	HRESULT hResult = S_OK;
-	float m31 = m_CurrentMeshMultiplier * m_StereoCamera.GetCamera(view).TransformBeforeViewport._31;
-	if (m31 != 0.0f && m_CurrentConvergenceShift != 0.0f)
-	{
-		float One_div_ZPS = m_Input.GetActivePreset()->One_div_ZPS;
-		m31 = m31 / One_div_ZPS * (One_div_ZPS + m_CurrentConvergenceShift);
-	}	
-	float m41 = m_CurrentMeshMultiplier * m_StereoCamera.GetCamera(view).TransformBeforeViewport._41;
+	const MONO_CAMERA& camera = m_StereoCamera.GetCamera(view);
+	const float dC = GetShaderConvergenceDelta();
+	float m31 = m_CurrentMeshMultiplier * (camera.TransformBeforeViewport._31 + dC * camera.TransformBeforeViewport_dC31);
+	float m41 = m_CurrentMeshMultiplier * (camera.TransformBeforeViewport._41 + dC * camera.TransformBeforeViewport_dC41);
 	if (view == VIEWINDEX_RIGHT && IsRightViewUnmodified())
 		return hResult; // skip constant modification
 
@@ -105,21 +102,22 @@ template <VIEWINDEX view>
 HRESULT CBaseStereoRenderer::ModifyVSMatricesP()
 {
 	HRESULT hResult = S_OK;
-	float m31 = m_CurrentMeshMultiplier * m_StereoCamera.GetCamera(view).A;
-	if (m31 != 0.0f && m_CurrentConvergenceShift != 0.0f)
-	{
-		float One_div_ZPS = m_Input.GetActivePreset()->One_div_ZPS;
-		m31 = m31 / One_div_ZPS * (One_div_ZPS + m_CurrentConvergenceShift);
-	}
-	float m41 = m_CurrentMeshMultiplier * m_StereoCamera.GetCamera(view).B;
 	if (view == VIEWINDEX_RIGHT && IsRightViewUnmodified())
 		return hResult; // skip constant modification
 
+	// The shader's matrix is a projection: its own terms (Dx9AB from its own x scale and w sign), as for the fixed
+	// pipeline, give x += e * (w - C) in its clip space.
+	const float e = m_CurrentMeshMultiplier * m_StereoCamera.GetCamera(view).Separation;
+	const float C = m_StereoConvergence + GetShaderConvergenceDelta();
 	auto& data = m_VSPipelineData.m_CurrentShaderData.matricesData;
 	for (DWORD i = 0; i < data.matrixSize; i++)
 	{
 		D3DXMATRIX &curShaderMatrix = (D3DXMATRIX&)*GetVSMatrix(i);
-		if(data.matrix[i].matrixIsTransposed)
+		const bool bTransposed = data.matrix[i].matrixIsTransposed != 0;
+		float m31 = 0.0f, m41 = 0.0f;
+		if (curShaderMatrix._11 != 0.0f)
+			wiz3d::stereo::Dx9AB(e, C, curShaderMatrix._11, bTransposed ? curShaderMatrix._43 : curShaderMatrix._34, m31, m41);
+		if(bTransposed)
 		{
 			D3DXMATRIX stereoMatrix = curShaderMatrix;
 			stereoMatrix._13 += m31 * stereoMatrix._11;
@@ -159,15 +157,12 @@ template <VIEWINDEX view>
 HRESULT CBaseStereoRenderer::SetModifiedShaderConstants()
 {
 	HRESULT hResult = S_OK;
+	const MONO_CAMERA& camera = m_StereoCamera.GetCamera(view);
+	const float dC = GetShaderConvergenceDelta();
 	if (gInfo.VertexShaderModificationMethod < 2)
 	{
-		float m31 = m_CurrentMeshMultiplier * m_StereoCamera.GetCamera(view).TransformBeforeViewport._31;
-		if (m31 != 0.0f && m_CurrentConvergenceShift != 0.0f)
-		{
-			float One_div_ZPS = m_Input.GetActivePreset()->One_div_ZPS;
-			m31 = m31 / One_div_ZPS * (One_div_ZPS + m_CurrentConvergenceShift);
-		}
-		float m41 = m_CurrentMeshMultiplier * m_StereoCamera.GetCamera(view).TransformBeforeViewport._41;
+		float m31 = m_CurrentMeshMultiplier * (camera.TransformBeforeViewport._31 + dC * camera.TransformBeforeViewport_dC31);
+		float m41 = m_CurrentMeshMultiplier * (camera.TransformBeforeViewport._41 + dC * camera.TransformBeforeViewport_dC41);
 		FLOAT shiftVector[4] = {1, 0, m31, m41};
 		hResult = m_Direct3DDevice.SetVertexShaderConstantF(m_VSPipelineData.m_CurrentShaderData.dp4VectorRegister, shiftVector, 1);
 		if (m_VSPipelineData.m_CurrentShaderData.ZNearRegister != 65535)
@@ -178,11 +173,8 @@ HRESULT CBaseStereoRenderer::SetModifiedShaderConstants()
 	}
 	else
 	{
-		float conv = -(m_Input.GetActivePreset()->One_div_ZPS + m_CurrentConvergenceShift);
-		float sep = m_Input.GetActivePreset()->StereoBase * m_CurrentMeshMultiplier;
-		if (view == VIEWINDEX_LEFT)
-			sep *= -1;
-		FLOAT vector[4] = {sep, conv * conv, 0.0f, m_StereoZNear};
+		// The injected code is x += c.x * (w - c.y): e and C as they are.
+		FLOAT vector[4] = {camera.Separation * m_CurrentMeshMultiplier, m_StereoConvergence + dC, 0.0f, m_StereoZNear};
 		hResult = m_Direct3DDevice.SetVertexShaderConstantF(m_VSPipelineData.m_CurrentShaderData.dp4VectorRegister, vector, 1);
 	}
 	return hResult;
@@ -230,20 +222,18 @@ void CBaseStereoRenderer::SetViewStages()
 		else if (m_Pipeline == Fixed && !(view == VIEWINDEX_RIGHT && gInfo.SeparationMode == 2))
 		{
 			//--- multiply non-transposed matrix ---
-			if (m_CurrentMeshMultiplier == 1.0f && m_CurrentConvergenceShift == 0.0f)
+			const MONO_CAMERA& camera = m_StereoCamera.GetCamera(view);
+			const float dC = GetShaderConvergenceDelta();
+			if (m_CurrentMeshMultiplier == 1.0f && dC == 0.0f)
 			{
-				hResult = m_Direct3DDevice.SetTransform( D3DTS_PROJECTION, &m_StereoCamera.GetCamera(view).ProjectionMatrix );
+				hResult = m_Direct3DDevice.SetTransform( D3DTS_PROJECTION, &camera.ProjectionMatrix );
 			}
 			else
 			{
-				D3DXMATRIX stereoMatrix = m_StereoCamera.GetCamera(view).ProjectionMatrix;
-				stereoMatrix._31 *= m_CurrentMeshMultiplier;
-				if (stereoMatrix._31 != 0.0f && m_CurrentConvergenceShift != 0.0f)
-				{
-					float One_div_ZPS = m_Input.GetActivePreset()->One_div_ZPS;
-					stereoMatrix._31 = stereoMatrix._31 / One_div_ZPS * (One_div_ZPS + m_CurrentConvergenceShift);
-				}
-				stereoMatrix._41 *= m_CurrentMeshMultiplier;
+				// Replace the camera's FPA and FPB with this draw's: the multiplier on e, its own convergence.
+				D3DXMATRIX stereoMatrix = camera.ProjectionMatrix;
+				AddStereoTerms(stereoMatrix, (m_CurrentMeshMultiplier - 1.0f) * camera.FPA,
+					m_CurrentMeshMultiplier * (camera.FPB + dC * camera.FPdBdC) - camera.FPB);
 				hResult = m_Direct3DDevice.SetTransform( D3DTS_PROJECTION, &stereoMatrix );
 			}
 		}

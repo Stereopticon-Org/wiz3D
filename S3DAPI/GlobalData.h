@@ -15,27 +15,26 @@
 #define DEFAULT_FOV			(D3DX_PI / (3.0f + 1.0f / 3.0f)) // 54 degrees
 #define DEFAULT_ZNEAR		1.f
 #define DEFAULT_ZFAR		1e+7f
-#define DEFAULT_ONE_DIV_ZPS	1.f / (1.f + DEFAULT_ZNEAR)
-#define STEP_STEREOBASE		PERCENT_TO_SEPARATION(2.5f)
-#define STEP_ONE_DIV_ZPS	1.f			//--- in pixels ---
-// Hotkey step for convergence. 0.25 px/press (the legacy iZ3D value) is
-// below human perception at common render widths -- user feedback 2026-10-18
-// said "convergence didn't work" because a Shift+Num+ press moved the
-// zero-parallax plane by ~0.08% of its current value. 4 px/press gives a
-// clearly visible shift while still fine-grained enough for tuning.
-// The hotkeys' steps, finer than the ones above (which autofocus and the NvAPI bridge use): a small working
-// StereoBase still tunes in useful increments.
-#define KEY_STEP_STEREOBASE		PERCENT_TO_SEPARATION(0.5f)
-#define KEY_STEP_ONE_DIV_ZPS	4.f			//--- in pixels (see STEP_ONE_DIV_ZPS note above) ---
-#define MIN_ONE_DIV_ZPS	   -1e+7f
-#define MAX_ONE_DIV_ZPS		1e+7f
 #define STEP_MULTIPLIER		0.001f
 
-#define MAX_STEREOBASE				40.f
-#define SEPARATION_MULTIPLAYER		(MAX_STEREOBASE / 50.f / 100.f)
-#define SEPARATION_TO_PERCENT(x)	(x / SEPARATION_MULTIPLAYER)
-#define PERCENT_TO_SEPARATION(x)	(x * SEPARATION_MULTIPLAYER)
-#define DEFAULT_STEREOBASE			PERCENT_TO_SEPARATION(20)
+//--- stereo controls: the clip-space pair of Shared\StereoControls.h ---
+// Separation: disparity of a point at infinity, as a fraction of the screen width. One magnitude per game; a frame
+// renders it with the sign of the active preset's convergence (DataInput::Separation).
+#define DEFAULT_SEPARATION				0.05f
+#define MAX_SEPARATION					0.25f		//--- magnitude ---
+#define KEY_STEP_SEPARATION				0.0025f
+// Convergence: distance of the zero-parallax plane, in the backend's unit, one per preset. The hotkeys multiply or
+// divide it by KEY_FACTOR_CONVERGENCE, which works across games whose convergence runs from 0.5 to several hundred.
+#define DEFAULT_CONVERGENCE				10.0f
+#define MIN_CONVERGENCE					1e-3f		//--- magnitude ---
+#define MAX_CONVERGENCE					1e+6f		//--- magnitude ---
+#define KEY_FACTOR_CONVERGENCE			1.02f
+// Auto-convergence budget: the largest pop-out the auto-convergence loop allows the nearest object, per eye, as a
+// fraction of the eye image width. One value per game.
+#define DEFAULT_AUTOCONVERGENCE_BUDGET	0.025f
+#define MIN_AUTOCONVERGENCE_BUDGET		0.005f
+#define MAX_AUTOCONVERGENCE_BUDGET		0.10f
+#define KEY_STEP_AUTOCONVERGENCE_BUDGET	0.0025f
 
 enum RouterType
 {
@@ -95,13 +94,20 @@ enum TDisplayScalingMode
 	DISPLAY_SCALING_SCALEDASPECTEX			// 5 == Scaling (Fixed Aspect Ratio Touch-from-outside, some data loss is possible)
 };
 
+// What drives the convergence a preset renders with, on top of its own (manual) value.
+enum DepthAssistMode
+{
+	DEPTH_ASSIST_OFF				= 0,	//--- the preset's convergence as it is ---
+	DEPTH_ASSIST_AUTOCONVERGENCE	= 1,	//--- pulled in when the nearest object pops out further than the budget ---
+	DEPTH_ASSIST_AUTOFOCUS			= 2,	//--- follows what is at the centre of the screen ---
+};
+
+// A convergence preset. The game's three (Num 7 / 8 / 9) are its base convergence, half of it and double it, unless a
+// profile sets them (ReadCurrentProfile derives the ones no profile layer names).
 struct CameraPreset
 {
-	float StereoBase;
-	float One_div_ZPS;
-	bool  AutoFocusEnable;
-	float One_div_ZPS_Saved;				//--- save One_div_ZPS before autofocus enabled ---
-											//--- and restore it after autofocus disabled ---
+	float Convergence;						//--- zero-parallax distance; negative for a game whose depth runs the other way ---
+	int   DepthAssist;						//--- DepthAssistMode ---
 };
 
 #define DEBUG_INFO_PAGES_COUNT 4
@@ -121,64 +127,48 @@ struct DataInput
 	float ZNear;
 	float Multiplier;
 #endif
-	// 0.4.3: ConvergenceShift ungated for release. Additive to One_div_ZPS at
-	// render time (ConstantBufferWrapper.cpp:408), giving users a global
-	// comfort knob that layers on top of the preset focal plane. Hotkey:
-	// Alt+Numpad +/-. Per-shader ConvergenceShift from BaseProfile.xml was
-	// already live in release; the global hotkey was dead code because this
-	// field and the dispatch case were both FINAL_RELEASE-gated.
-	float ConvergenceShift;
-	// 0.5.0 preset-reset snapshot: Preset[]/ConvergenceShift at the time the
-	// profile was last loaded (ctor defaults + any XML overrides from
-	// ReadInputData). Ctrl+F5 restores from this snapshot via
-	// ResetToLoadedValues(), so a user who's been nudging Numpad +/- /
-	// Shift+/- / Alt+/- can revert to the known-good starting point without
-	// restarting the game.
+	// One per game, not per preset, and a magnitude: 0..MAX_SEPARATION, Num +/- step it. A frame renders with
+	// +Separation while the active preset's convergence is >= 0 and -Separation while it is negative (a game whose depth
+	// runs the other way needs both negative). wiz3d::stereo::Snapshot applies that sign; it is the only place that does.
+	float Separation;
+	// One per game, not per preset: see DEFAULT_AUTOCONVERGENCE_BUDGET. Alt+Num +/- steps it.
+	float AutoConvergenceBudget;
+	// The separation, the presets and the budget as the profile was last loaded (constructor defaults, then the XML
+	// layers). Ctrl+F5 restores them through ResetToLoadedValues(), so a user who has been tuning with the hotkeys can get
+	// back to the starting point without restarting the game.
+	float SeparationAtLoad;
 	CameraPreset PresetAtLoad[3];
-	float ConvergenceShiftAtLoad;
+	float AutoConvergenceBudgetAtLoad;
 	CameraPreset* GetActivePreset() { return &Preset[ActivePreset]; }
 	void SwitchCurrentPresetAutofocus();
 	bool IsChanged(DataInput& inputOther);
 	bool IsStereoParamChanged(DataInput& inputOther);
-	// Snapshot the current Preset[] + ConvergenceShift into PresetAtLoad /
-	// ConvergenceShiftAtLoad. Call after a profile load so Ctrl+F5 has a
-	// correct "original" state to restore to.
+	// Call after a profile load so Ctrl+F5 has the loaded state to restore to.
 	void SnapshotLoadedValues()
 	{
+		SeparationAtLoad = Separation;
 		for (int i = 0; i < 3; ++i) PresetAtLoad[i] = Preset[i];
-		ConvergenceShiftAtLoad = ConvergenceShift;
+		AutoConvergenceBudgetAtLoad = AutoConvergenceBudget;
 	}
-	// Restore Preset[] + ConvergenceShift from the snapshot. Called from the
-	// Ctrl+F5 handler (KeyboardHook.cpp RELOAD_BASE_PROFILE case) after the
-	// per-wrapper ProfileReloadHandler finishes re-reading BaseProfile.xml.
-	// AutoFocusEnable and One_div_ZPS_Saved come along for the ride so an
-	// autofocus-on preset gets its original toggle state back too.
+	// Called from the Ctrl+F5 handler (KeyboardHook.cpp, RELOAD_BASE_PROFILE).
 	void ResetToLoadedValues()
 	{
+		Separation = SeparationAtLoad;
 		for (int i = 0; i < 3; ++i) Preset[i] = PresetAtLoad[i];
-		ConvergenceShift = ConvergenceShiftAtLoad;
+		AutoConvergenceBudget = AutoConvergenceBudgetAtLoad;
 	}
 	DataInput ()
 	{
-		ActivePreset = 1;  // start on the medium/default preset
-		// Low / default / strong depth ladder (hotkey-switchable). StereoBase is
-		// a separation percentage via PERCENT_TO_SEPARATION (15/20/30%). 20% is
-		// DEFAULT_STEREOBASE; 15% matches NVIDIA 3D Vision's conservative beginner
-		// default; 30% is upper-comfort (below HelixVision's 40%). Convergence
-		// (One_div_ZPS) stays at the engine default for all three. Keep distant
-		// on-screen parallax under the viewer's IPD (~63mm) to avoid divergence.
-		Preset[0].StereoBase		= PERCENT_TO_SEPARATION(15);  // low / comfort
-		Preset[0].One_div_ZPS		= DEFAULT_ONE_DIV_ZPS;
-		Preset[0].AutoFocusEnable	= false;
-		Preset[0].One_div_ZPS_Saved	= DEFAULT_ONE_DIV_ZPS;
-		Preset[1].StereoBase		= DEFAULT_STEREOBASE;          // 20% default
-		Preset[1].One_div_ZPS		= DEFAULT_ONE_DIV_ZPS;
-		Preset[1].AutoFocusEnable	= false;
-		Preset[1].One_div_ZPS_Saved	= DEFAULT_ONE_DIV_ZPS;
-		Preset[2].StereoBase		= PERCENT_TO_SEPARATION(30);  // strong
-		Preset[2].One_div_ZPS		= DEFAULT_ONE_DIV_ZPS;
-		Preset[2].AutoFocusEnable	= false;
-		Preset[2].One_div_ZPS_Saved	= DEFAULT_ONE_DIV_ZPS;
+		ActivePreset = 0;  // start on the base convergence
+		Separation = DEFAULT_SEPARATION;
+		// Base / half / double convergence (Num 7 / 8 / 9), with auto-convergence on. A profile load derives presets 1 and
+		// 2 again from the game's preset 0 (ApplyPresetLayers in ReadData.cpp).
+		Preset[0].Convergence		= DEFAULT_CONVERGENCE;
+		Preset[1].Convergence		= DEFAULT_CONVERGENCE * 0.5f;
+		Preset[2].Convergence		= DEFAULT_CONVERGENCE * 2.f;
+		for (int i = 0; i < 3; ++i)
+			Preset[i].DepthAssist	= DEPTH_ASSIST_AUTOCONVERGENCE;
+		AutoConvergenceBudget	= DEFAULT_AUTOCONVERGENCE_BUDGET;
 		StereoActive		= true;	// A2: default-enable stereo so the DX10/11 wrapper actually does L/R work without requiring the numpad-* hotkey toggle. iZ3D originally relied on the user/Control Center to flip this; for testing we want stereo on out of the gate.
 		SwapEyes			= false;
 		ShowWizardAtStartup = false;
@@ -190,50 +180,44 @@ struct DataInput
 		ZNear				= 1.0f;
 		Multiplier			= 1.0f;
 #endif
-		ConvergenceShift	= 0.0f;
-		// Seed the preset-reset snapshot with the ctor defaults so Ctrl+F5
-		// has a valid restore target even if no XML profile loads later.
-		// ReadInputData calls SnapshotLoadedValues() again after it finishes
-		// merging XML overrides, so the snapshot reflects the real loaded
-		// state in normal use.
-		for (int i = 0; i < 3; ++i) PresetAtLoad[i] = Preset[i];
-		ConvergenceShiftAtLoad = 0.0f;
+		// The Ctrl+F5 restore target until a profile loads; ReadCurrentProfile snapshots again once it has read every
+		// layer.
+		SnapshotLoadedValues();
 	}
 };
 
+// Num /: cycles the active preset's depth assist, auto-convergence -> autofocus -> off -> auto-convergence.
 inline void DataInput::SwitchCurrentPresetAutofocus()
-{ 
-	CameraPreset* p = GetActivePreset(); 
-	if(p->AutoFocusEnable)
+{
+	CameraPreset* p = GetActivePreset();
+	switch (p->DepthAssist)
 	{
-		p->AutoFocusEnable = FALSE;
-		p->One_div_ZPS = p->One_div_ZPS_Saved;
-	}
-	else
-	{
-		p->One_div_ZPS_Saved = p->One_div_ZPS;
-		p->AutoFocusEnable = TRUE;
+	case DEPTH_ASSIST_AUTOCONVERGENCE:	p->DepthAssist = DEPTH_ASSIST_AUTOFOCUS;		break;
+	case DEPTH_ASSIST_AUTOFOCUS:		p->DepthAssist = DEPTH_ASSIST_OFF;				break;
+	default:							p->DepthAssist = DEPTH_ASSIST_AUTOCONVERGENCE;	break;
 	}
 }
 
+// Whether the state UserProfile.xml keeps has changed: the deferred WriteInputData fires on it.
 inline bool DataInput::IsChanged(DataInput& inputOther)
 {
-	// 0.4.3: ConvergenceShift included so the deferred WriteInputData fires
-	// when the user tunes it with Alt+Num +/- (the KeyboardHook handler only
-	// mutates the field in place; persistence relies on this signal).
+	// Every preset, not only the active one: Ctrl+F5 restores all three.
+	for (int i = 0; i < 3; ++i)
+		if (Preset[i].Convergence != inputOther.Preset[i].Convergence ||
+			Preset[i].DepthAssist != inputOther.Preset[i].DepthAssist)
+			return true;
 	return StereoActive						!= inputOther.StereoActive	||
 		ActivePreset						!= inputOther.ActivePreset	||
 		SwapEyes							!= inputOther.SwapEyes		||
-		ConvergenceShift					!= inputOther.ConvergenceShift ||
-		GetActivePreset()->StereoBase		!= inputOther.GetActivePreset()->StereoBase  ||
-		GetActivePreset()->One_div_ZPS		!= inputOther.GetActivePreset()->One_div_ZPS ||
-		GetActivePreset()->AutoFocusEnable	!= inputOther.GetActivePreset()->AutoFocusEnable;
+		Separation							!= inputOther.Separation	||
+		AutoConvergenceBudget				!= inputOther.AutoConvergenceBudget;
 }
 
 inline bool DataInput::IsStereoParamChanged(DataInput& inputOther)
 {
-	return GetActivePreset()->StereoBase	!= inputOther.GetActivePreset()->StereoBase  ||
-		GetActivePreset()->One_div_ZPS		!= inputOther.GetActivePreset()->One_div_ZPS ||
+	return Separation						!= inputOther.Separation	||
+		GetActivePreset()->Convergence		!= inputOther.GetActivePreset()->Convergence ||
+		GetActivePreset()->DepthAssist		!= inputOther.GetActivePreset()->DepthAssist ||
 		SwapEyes							!= inputOther.SwapEyes;
 }
 
@@ -284,13 +268,11 @@ enum EventId
 	DECREASE_PRESENTER_SLEEP_TIME,
 	INCREASE_PRESENTER_FLUSH_TIME,
 	DECREASE_PRESENTER_FLUSH_TIME,
-	// 0.4.3: ConvergenceShift ungated for shipping release so Alt+Num +/-
-	// is wired in Final Release builds. The other DEBUG events here remain
-	// gated (dev-only).
+	// Alt+Num +/-: the auto-convergence budget. The names are the legacy ConvergenceShift ones, kept so that user key
+	// remaps (<ConvergenceShiftIncrease Key=.../>) keep working.
 	INCREASE_CONVERGENCE_SHIFT,
 	DECREASE_CONVERGENCE_SHIFT,
-	// 0.5.0: Ctrl+Alt+Num +/- for 5x-finer convergence tuning (comfort trims
-	// below the normal step). Pairs with INCREASE/DECREASE_CONVERGENCE_SHIFT.
+	// Ctrl+Alt+Num +/-: retired, they do nothing. Kept so the table and user key remaps stay valid.
 	INCREASE_CONVERGENCE_SHIFT_FINE,
 	DECREASE_CONVERGENCE_SHIFT_FINE,
 #ifndef FINAL_RELEASE
@@ -453,14 +435,14 @@ public:
 	bool		PatchConstantsAtDraw;
 	// DX10/11 COM-wrap: issue each draw twice live instead of recording the frame and replaying it at Present.
 	bool		DuplicateDraws;
-	// Option B (Stage 4c): internal dev override for the per-eye horizontal
-	// shift applied to projection matrices' m[2][0] during the right-eye
-	// replay. Not surfaced in the user-facing wiz3D_Config.xml — the user
-	// adjusts stereo via the standard Separation/Convergence controls
-	// (Input.GetActivePreset()->StereoBase / One_div_ZPS, hotkey-bound to
-	// Num +/-). This stays in GlobalInfo so a developer can set it non-zero
-	// in code (or restore the XML entry) for diagnostic A/B comparison.
-	// Zero (default) means "use profile-driven shift via wiz3D_GetEffectiveEyeShift".
+	// Option B (Stage 4c): internal dev override for the right eye's clip
+	// separation e in the DX10/11 COM-wrap path. Not surfaced in the
+	// user-facing wiz3D_Config.xml — the user adjusts stereo via the
+	// standard Separation/Convergence controls (the game's Separation and
+	// the active preset's Convergence, hotkey-bound to Num +/-). This stays in
+	// GlobalInfo so a developer can set it non-zero in code (or restore the
+	// XML entry) for diagnostic A/B comparison. Zero (default) means "use
+	// the frame's e" (wiz3d::stereo::Snapshot).
 	float		COMWrapEyeShift;
 	bool		CollectDebugInformation;
 	// 0.4.1 ShaderHunter: wrapper-side hotkey handlers. S3DAPI's
@@ -584,15 +566,19 @@ public:
 	bool		CheckInverseLR;
 
 	bool		FixNone16x9TextPosition;
-	FLOAT		SeparationScale;
 	FLOAT		ScaleSeparationForSmallViewPorts;
 
 	// Auto Focus variables
 	INT			SearchFrameSizeX;
 	INT			SearchFrameSizeY;
-	FLOAT		ShiftSpeed;
-	FLOAT		Max_ABS_rZPS;
+	FLOAT		ShiftSpeed;						// autofocus follow speed (UpdateAutofocus's followSpeed)
+	FLOAT		Max_ABS_rZPS;					// legacy: still read from old configs, no longer used. Depth assist's floor
+												// is the near-plane one (ConvergenceFloorFromNearPlane), not 1 / this.
 	FLOAT		FrameYCoordinate;
+	// Per game: whether depth assist and the laser sight may read the game's depth buffer (DX9 creates it as a
+	// sampleable depth texture, DX11 copies it, Vulkan adds sampled usage and reduces it). Off, the colour correlator
+	// is their only source.
+	bool		DepthAssistDepthBuffer;
 
 	// Laser sight variables
 	UINT		LaserSightIconIndex;
@@ -619,7 +605,7 @@ public:
 		UseCOMWrap = true;            // Option B device/context/resource wrap.
 		UseCOMWrapSwapChain = true;   // Swap-chain wrap + Present hook (4d composite needs this).
 		UseCOMWrapReplay = true;      // Right-eye replay at Present (4c CB math + 4e analyzer use this).
-		COMWrapEyeShift  = 0.0f;      // 0 = use per-game profile StereoBase; non-zero = override.
+		COMWrapEyeShift  = 0.0f;      // 0 = use the frame's separation; non-zero = override.
 		DetectInverseMatrix  = false; // Per game (BaseProfile.xml).
 		PatchConstantsAtDraw = false; // Per game (BaseProfile.xml).
 		DisableAutoUpscale   = false; // Per game (BaseProfile.xml) — see field doc.
@@ -627,7 +613,6 @@ public:
 		DrawType = 2;
 		DeviceMode = DEVICE_MODE_AUTO;
 		MultiWindowsMode = MULTI_WINDOWS_MODE_AUTO;
-		SeparationScale = 1.0f;
 		ScaleSeparationForSmallViewPorts = 1.0f;
 		// Auto Focus variables
 		SearchFrameSizeX = 512;
@@ -635,6 +620,7 @@ public:
 		FrameYCoordinate = 0.495f;
 		ShiftSpeed		 = 1.f;
 		Max_ABS_rZPS	 = 0.2f;
+		DepthAssistDepthBuffer = true;
 		// Laser sight variables
 		LaserSightXCoordinate = 0.5f;
 		LaserSightYCoordinate = 0.5f;
@@ -655,10 +641,11 @@ public:
 			// chords. Ctrl+F12 is uncommon-enough to avoid conflicts.
 			{ "Screenshot", SCREENSHOT,                                    635 },	//--- Ctrl + F12			---
 			{ "ToggleStereo", TOGGLE_STEREO,                                106 },  //--- Num *					---
-			{ "ZPSIncrease", INCREASE_ZPS,                                  363 },  //--- Shift + Num +			---
-			{ "ZPSDecrease", DECREASE_ZPS,                                  365 },  //--- Shift + Num -			---
-			{ "StereoBaseIncrease", INCREASE_STEREOBASE,                    107 }, 	//--- Num +					---
-			{ "StereoBaseDecrease", DECREASE_STEREOBASE,                    109 }, 	//--- Num -					---
+			// The ZPS* and StereoBase* names are legacy; they step the active preset's convergence and the game's separation.
+			{ "ZPSIncrease", INCREASE_ZPS,                                  363 },  //--- Shift + Num +	convergence x 1.02	---
+			{ "ZPSDecrease", DECREASE_ZPS,                                  365 },  //--- Shift + Num -	convergence / 1.02	---
+			{ "StereoBaseIncrease", INCREASE_STEREOBASE,                    107 }, 	//--- Num +	separation + 0.25%	---
+			{ "StereoBaseDecrease", DECREASE_STEREOBASE,                    109 }, 	//--- Num -	separation - 0.25%	---
 			// 0.4.3: SwapEyes hotkey binding removed from the shipped table.
 			// The Config.xml <SwapEyes Value="0|1"/> still controls the
 			// per-install default -- that's the right place to set it once
@@ -668,10 +655,10 @@ public:
 			// isn't needed. Keeping 0 here reserves the slot without a
 			// keybinding.
 			{ "SwapEyes", SWAP_EYES,                                          0 },
-			{ "SetPreset1", SET_PRESET_1,                                   103 },	//--- Num 7					---
-			{ "SetPreset2", SET_PRESET_2,                                   104 },	//--- Num 8					---
-			{ "SetPreset3", SET_PRESET_3,                                   105 },	//--- Num 9					---
-			{ "ToggleAutoFocus", TOGGLE_AUTOFOCUS,                          111 },	//--- Num /					---
+			{ "SetPreset1", SET_PRESET_1,                                   103 },	//--- Num 7	base convergence	---
+			{ "SetPreset2", SET_PRESET_2,                                   104 },	//--- Num 8	half convergence	---
+			{ "SetPreset3", SET_PRESET_3,                                   105 },	//--- Num 9	double convergence	---
+			{ "ToggleAutoFocus", TOGGLE_AUTOFOCUS,                          111 },	//--- Num /	cycle depth assist	---
 			{ "ToggleLaserSight", TOGGLE_LASER_SIGHT,                       623 },	//--- Ctrl + Num /			---
 			{ "ToggleWizard", TOGGLE_WIZARD,                                362 },	//--- Shift + Num*			---
 			{ "ToggleFPS", TOGGLE_FPS,                                      0 },	//---           			---
@@ -699,12 +686,10 @@ public:
 			{ "PresenterSleepTimeDecrease", DECREASE_PRESENTER_SLEEP_TIME,  219 },  //--- [				        ---
 			{ "PresenterFlushTimeIncrease", INCREASE_PRESENTER_FLUSH_TIME,	186 },  //--- ;				        ---
 			{ "PresenterFlushTimeDecrease", DECREASE_PRESENTER_FLUSH_TIME,	76 },   //--- l				        ---
-			// 0.4.3: ConvergenceShift bindings ungated for Final Release.
-			{ "ConvergenceShiftIncrease", INCREASE_CONVERGENCE_SHIFT,       1131 },	//--- Alt + Num +			---
-			{ "ConvergenceShiftDecrease", DECREASE_CONVERGENCE_SHIFT,       1133 },	//--- Alt + Num -			---
-			// 0.5.0: Ctrl+Alt+Num +/- = 5x-finer convergence step for comfort trims.
-			{ "ConvergenceShiftIncreaseFine", INCREASE_CONVERGENCE_SHIFT_FINE, 1643 },	//--- Ctrl + Alt + Num +	---
-			{ "ConvergenceShiftDecreaseFine", DECREASE_CONVERGENCE_SHIFT_FINE, 1645 },	//--- Ctrl + Alt + Num -	---
+			{ "ConvergenceShiftIncrease", INCREASE_CONVERGENCE_SHIFT,       1131 },	//--- Alt + Num +	auto-convergence budget + 0.25%	---
+			{ "ConvergenceShiftDecrease", DECREASE_CONVERGENCE_SHIFT,       1133 },	//--- Alt + Num -	auto-convergence budget - 0.25%	---
+			{ "ConvergenceShiftIncreaseFine", INCREASE_CONVERGENCE_SHIFT_FINE, 1643 },	//--- Ctrl + Alt + Num +	retired, no-op	---
+			{ "ConvergenceShiftDecreaseFine", DECREASE_CONVERGENCE_SHIFT_FINE, 1645 },	//--- Ctrl + Alt + Num -	retired, no-op	---
 #ifndef FINAL_RELEASE
 			{ "ZNearIncrease", INCREASE_ZNEAR,                              875 },	//--- Ctrl + Shift + Num +  ---
 			{ "ZNearDecrease", DECREASE_ZNEAR,                              877 },	//--- Ctrl + Shift + Num -  ---
@@ -733,40 +718,11 @@ extern S3DAPI_API GlobalInfo _gInfo;
 
 extern GlobalInfo& gInfo;
 
-// Option B Stage 4c / 4e: effective per-eye horizontal shift used by the
-// COM-wrap CB math. Mirrors what the legacy DDI path computes in
-// D3DDeviceWrapper::UpdateProjectionMatrix (S3DWrapper10/D3DDeviceWrapper.cpp:
-// 1419-1477) so iZ3D's per-game profile values produce equivalent disparity
-// here.
-//
-// iZ3D's UpdateProjectionMatrix sets, per eye:
-//     A_left  = -cameraShift * One_div_ZPS    (cameraShift = StereoBase/2)
-//     A_right = +cameraShift * One_div_ZPS
-//     ProjectionMatrix._31 += A * _11        (i.e. m[2][0] += A * xScale)
-// Total LEFT vs RIGHT disparity in NDC.x per unit z:
-//     (A_right - A_left) * xScale = StereoBase * One_div_ZPS * xScale
-//
-// Our COM-wrap path only modifies the RIGHT eye (LEFT stays as the game's
-// native projection), so to produce the same total binocular disparity we
-// need eyeShift = StereoBase * One_div_ZPS. With iZ3D defaults
-// (StereoBase=0.16, One_div_ZPS=1/(1+ZNear)=0.5) that's 0.08.
-//
-// COMWrapEyeShift in config remains an override: non-zero forces a specific
-// magnitude (diagnostic / A-B), zero (default) uses the profile-driven path.
-inline float wiz3D_GetEffectiveEyeShift()
-{
-	if (gInfo.COMWrapEyeShift != 0.0f) return gInfo.COMWrapEyeShift;
-	const CameraPreset* preset = gInfo.Input.GetActivePreset();
-	if (!preset) return 0.0f;
-	// SeparationScale is the DefaultProfile-wide multiplier (DX9 applies it
-	// on each per-stage multiplier at use-site; DX10/11 Context11Proxy uses
-	// this top-level helper so we fold it in here). Default 1.0f, so a
-	// config with no SeparationScale override behaves identically.
-	return preset->StereoBase * preset->One_div_ZPS * gInfo.SeparationScale;
-}
-
 // you should declare gInfo in project
 //GlobalInfo& gInfo = _gInfo;
+
+// The per-frame stereo record and the helpers backends share (wiz3d::stereo).
+#include "StereoFrame.h"
 
 #define	USE_MULTI_THREAD_PRESENTER			(gData.ShutterMode == SHUTTER_MODE_MULTITHREADED)
 #define	USE_MULTI_DEVICE_PRESENTER			(gData.ShutterMode == SHUTTER_MODE_MULTIDEVICE)

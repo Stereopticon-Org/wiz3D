@@ -118,11 +118,15 @@ private:
     ULONGLONG m_statusFadeDeadline = 0;
 
     unsigned  m_lastActivePreset = (unsigned)-1;
-    float     m_lastStereoBase   = -1.f;
-    float     m_lastOneDivZPS    = -1.f;
+    float     m_lastSeparation   = -1.f;
+    float     m_lastConvergence  = -1.f;
+    int       m_lastDepthAssist  = -1;
+    float     m_lastBudget       = -1.f;
     bool      m_lastSwapEyes     = false;
+    bool      m_settingChangedSinceRender = false;
+    ULONGLONG m_lastStatusRender = 0;
 
-    wchar_t   m_lastStatus[128] = {};
+    wchar_t   m_lastStatus[256] = {};
     wchar_t   m_lastFps[32]     = {};
     wchar_t   m_lastHunter1[96]  = {};
     wchar_t   m_lastHunter2[128] = {};

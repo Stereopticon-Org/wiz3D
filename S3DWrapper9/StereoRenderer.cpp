@@ -34,7 +34,8 @@ CStereoRenderer::~CStereoRenderer(void)
 	UniqueUnhookCode(this, (PVOID*)&Original_Surface_UnlockRect);
 	UniqueUnhookCode(this, (PVOID*)&Original_TexSurface_PDef_UnlockRect);
 	UniqueUnhookCode(this, (PVOID*)&Original_DepthSurface_UnlockRect);	
-	UniqueUnhookCode(this, (PVOID*)&Original_Texture_UnlockRect);		
+	UniqueUnhookCode(this, (PVOID*)&Original_Texture_UnlockRect);
+	UniqueUnhookCode(this, (PVOID*)&Original_DepthTexSurface_GetDesc);
 }
 
 CMonoSwapChain* CStereoRenderer::CreateSwapChainWrapper(UINT index)
@@ -187,8 +188,9 @@ STDMETHODIMP CStereoRenderer::SetDepthStencilSurface(IDirect3DSurface9 * pNewZSt
 
 	if (FAILED(hResult))
 		return hResult;
-	
+
 	m_DepthStencil.Init(pNewZStencil);
+	OnDepthStencilBound();
 	return hResult;
 }
 
@@ -352,20 +354,14 @@ STDMETHODIMP CStereoRenderer::CreateDepthStencilSurface(UINT Width, UINT Height,
 
 	bool bCreateStereo = IsStereoDepthStencilSurface(Width, Height);
 
-	if (!gInfo.MonoDepthStencilTextures && MultiSample == D3DMULTISAMPLE_NONE && bCreateStereo &&
-		(GINFO_REPLACEDSSURFACES || (gInfo.ExtractDepthBuffer && !GetBaseSC()->m_pLeftDepthStencilTexture)))
-	{
-		// debug texture
-		CComPtr<IDirect3DTexture9> pLeftTex;
-		NSCALL(GetBaseDevice()->CreateTexture(Width, Height, 1, D3DUSAGE_DEPTHSTENCIL, 
-			GetBaseDevice()->m_DepthTexturesFormat24, D3DPOOL_DEFAULT, &pLeftTex, NULL )); // use internal method
-		if (Succeded(hResult))
-		{
-			NSCALL(pLeftTex->GetSurfaceLevel(0, ppSurface));
-			DEBUG_TRACE1(_T("\tReplaced DS surface by texture\n"));
-		}
-		return hResult;
-	}
+	// A sampleable depth texture in place of the surface: for depth assist (a surface of the presented size, whether
+	// depth assist is on yet or not), or for the legacy extract path (the first stereo surface) and the debug
+	// replacement (all). Never for a shared surface (D3D9Ex), whose handle only the real call fills. When it cannot be
+	// made, the game gets the surface it asked for.
+	bool bLegacyExtract = GINFO_REPLACEDSSURFACES || (gInfo.ExtractDepthBuffer && !GetBaseSC()->m_pLeftDepthStencilTexture);
+	if (bCreateStereo && ppSurface && !pSharedHandle && (bLegacyExtract || IsPresentedDepthSize(Width, Height)) &&
+		SUCCEEDED(CreateDepthSourceSurface(Width, Height, Format, MultiSample, ppSurface)))
+		return S_OK;
 
 	NSCALL_TRACE1(m_Direct3DDevice.CreateDepthStencilSurface(Width, Height, Format, 
 		MultiSample, MultisampleQuality, Discard, ppSurface, pSharedHandle ),
@@ -678,6 +674,8 @@ STDMETHODIMP CStereoRenderer::Clear(DWORD Count, CONST D3DRECT * pRects, DWORD F
 	{
 		Flags &= ~D3DCLEAR_STENCIL;
 	}
+	if (Flags & D3DCLEAR_ZBUFFER)
+		OnDepthClear(Z);
 	if ((Flags & D3DCLEAR_ZBUFFER) && gInfo.ExtractDepthBuffer &&
 		(GetBaseDevice()->m_DepthStencil.m_pMainSurf == GetBaseSC()->m_pMainDepthStencilSurface))
 		GetSC()->CheckDepthBuffer();
@@ -767,6 +765,8 @@ STDMETHODIMP CStereoRenderer::StretchRect(
 	IDirect3DSurface9 *pDestSurface, CONST RECT * pDestRect, D3DTEXTUREFILTERTYPE Filter ) 
 {
 	HRESULT hResult = S_OK;
+	if (StretchRectDepthSource(pSourceSurface, pSourceRect, pDestSurface, pDestRect, hResult))
+		return hResult;
 	CComPtr<IDirect3DSurface9> pRightSourceSurface;
 	CComPtr<IDirect3DSurface9> pRightDestSurface;
 	if (pSourceSurface && pDestSurface)

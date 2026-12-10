@@ -15,23 +15,51 @@ enum VIEWINDEX
 };
 
 
+// One eye's stereo terms (Shared\StereoControls.h, Dx9AB). Every term is linear in the eye's separation e, and B is
+// e * C times a constant, so a draw's multiplier scales them and a draw's own convergence moves them along the
+// per-unit-convergence slopes, exactly.
 struct MONO_CAMERA
 {
 	MONO_CAMERA()
-	{ 
+	{
+		Separation = 0.0;
 		A = 0.0;
 		B = 0.0;
+		dBdC = 0.0;
+		FPA = 0.0;
+		FPB = 0.0;
+		FPdBdC = 0.0;
+		TransformBeforeViewport_dC31 = 0.0;
+		TransformBeforeViewport_dC41 = 0.0;
 		ZeroMemory(ProjectionMatrix,				sizeof(D3DXMATRIX));
 		ZeroMemory(TransformBeforeViewport,			sizeof(D3DXMATRIX));
 		ZeroMemory(TransformAfterViewport,			sizeof(D3DXMATRIX));
 		ZeroMemory(TransformAfterViewportVS,		sizeof(D3DXMATRIX));
 	}
-	float A, B;
-	D3DXMATRIX ProjectionMatrix;
-	D3DXMATRIX TransformBeforeViewport;
+	float Separation;					// per-eye clip separation e
+	float A, B;							// added to the driver projection: A * row 1 to row 3, B * row 1 to row 4
+	float dBdC;							// B per unit of convergence
+	float FPA, FPB, FPdBdC;				// the same, for the game's fixed-function projection
+	D3DXMATRIX ProjectionMatrix;		// the game's fixed-function projection with FPA and FPB added
+	D3DXMATRIX TransformBeforeViewport;	// DP^-1 * (DP with A and B added)
+	float TransformBeforeViewport_dC31;	// its _31 and _41 per unit of convergence
+	float TransformBeforeViewport_dC41;
 	D3DXMATRIX TransformAfterViewport;
 	D3DXMATRIX TransformAfterViewportVS;
 };
+
+// Adds A * row 1 to row 3 and B * row 1 to row 4.
+inline void AddStereoTerms(D3DXMATRIX& m, float A, float B)
+{
+	m._31 += A * m._11;
+	m._32 += A * m._12;
+	m._33 += A * m._13;
+	m._34 += A * m._14;
+	m._41 += B * m._11;
+	m._42 += B * m._12;
+	m._43 += B * m._13;
+	m._44 += B * m._14;
+}
 
 struct STEREO_CAMERA
 {

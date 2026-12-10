@@ -11,6 +11,7 @@
 #include "MonoSwapChain.h"
 #include "DX9AutoShift.h"
 #include "DX9LaserSight.h"
+#include "DepthAssist9.h"
 #include "..\UILIB\WizardSCData.h"
 #include "Presenter.h"
 
@@ -132,6 +133,7 @@ public:
 
 	ShiftFinder9				m_ShiftFinder;
 	LaserSightData				m_LaserSightData;
+	DepthAssistSC9				m_DepthAssist;		// CBaseStereoRenderer::UpdateDepthAssist
 #ifndef DISABLE_WIZARD
 	uilib::WizardSCData			m_WizardData;
 #endif

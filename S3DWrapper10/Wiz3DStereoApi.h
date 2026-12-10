@@ -33,21 +33,20 @@ extern "C"
     __declspec(dllexport) int   __cdecl Wiz3D_GetStereoActive();
     __declspec(dllexport) void  __cdecl Wiz3D_SetStereoActive(int active);
 
-    // Separation expressed as a percent (0..100) to match NvAPI's convention.
+    // Separation in NvAPI's percent: the clip-space separation over NVIDIA's
+    // fixed 6.4 cm eye separation (wiz3d::stereo::NvGetSeparationPercent).
     __declspec(dllexport) float __cdecl Wiz3D_GetSeparationPercent();
     __declspec(dllexport) void  __cdecl Wiz3D_SetSeparationPercent(float percent);
 
-    // Convergence in world-depth units (matches NvAPI semantics: depth at
-    // which both eyes converge, i.e. objects appear at the screen plane).
-    // Internally wiz3D stores 1/depth (One_div_ZPS); the bridge inverts.
+    // Convergence as NvAPI has it: the distance at which both eyes converge,
+    // i.e. objects appear at the screen plane; the preset's own value, read
+    // and written as is. Setting it moves only the screen plane.
     __declspec(dllexport) float __cdecl Wiz3D_GetConvergence();
     __declspec(dllexport) void  __cdecl Wiz3D_SetConvergence(float depth);
 
-    // Hotkey-equivalent step adjustments routed to STEP_STEREOBASE /
-    // STEP_ONE_DIV_ZPS so NvAPI Increase/Decrease matches the magnitude
-    // of wiz3D's own Num+/- hotkeys. dir > 0 increases, dir <= 0 decreases.
-    // For convergence, "increase" pushes the parallax plane FURTHER from
-    // the viewer = SMALLER One_div_ZPS.
+    // Hotkey-equivalent step adjustments (one Num+/- step, without the key
+    // repeat's ramp). dir > 0 increases, dir <= 0 decreases. For
+    // convergence, "increase" pushes the screen plane FURTHER from the viewer.
     __declspec(dllexport) void  __cdecl Wiz3D_StepSeparation(int dir);
     __declspec(dllexport) void  __cdecl Wiz3D_StepConvergence(int dir);
 

@@ -2119,12 +2119,15 @@ void CBaseStereoRenderer::UpdateYouTubeTexture( DWORD Stage )
 	int fullWidth = desc.Width;
 	int fullHeight = desc.Height;
 	int width = fullWidth / 2;
-	if (-m_Input.GetActivePreset()->One_div_ZPS > 0.0001f)
+	// Each eye moves by half the separation's disparity at infinity: separation * eye width / 2 pixels.
+	int sep = (int) (fabs(m_StereoFrame.separation) * width * 0.5f);
+	// A negative convergence crops the eye images by 10 / |convergence| pixels.
+	const float convergence = m_StereoFrame.convergence;
+	if (convergence < 0.0f && -1.0f / convergence > 0.0001f)
 	{
-		int o = std::min(width / 2, (int) (10 * -m_Input.GetActivePreset()->One_div_ZPS));
+		int o = std::min(width / 2, (int) (10 * -1.0f / convergence));
 		width -= o;
 	}
-	int sep = (int) SEPARATION_TO_PERCENT(m_Input.GetActivePreset()->StereoBase);
 	sep = std::max(0, std::min(100, sep));
 	HRESULT hResult = S_OK;
 	D3DLOCKED_RECT srcLockedRect;
@@ -2168,8 +2171,8 @@ void CBaseStereoRenderer::DetectDepthStencilTextureFormat()
 		m_DepthTexturesFormat16 = FOURCC_INTZ;
 	else if (SUCCEEDED(m_pDirect3D->CheckDeviceFormat( m_nAdapter[0], m_DeviceType, D3DFMT_X8R8G8B8, 
 		D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_TEXTURE, FOURCC_DF24)))
-		m_DepthTexturesFormat24 = FOURCC_DF24;
-	else if (SUCCEEDED(m_pDirect3D->CheckDeviceFormat( m_nAdapter[0], m_DeviceType, D3DFMT_X8R8G8B8, 
+		m_DepthTexturesFormat16 = FOURCC_DF24;
+	else if (SUCCEEDED(m_pDirect3D->CheckDeviceFormat( m_nAdapter[0], m_DeviceType, D3DFMT_X8R8G8B8,
 		D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_TEXTURE, FOURCC_RAWZ)))
 		m_DepthTexturesFormat16 = FOURCC_RAWZ;
 	else

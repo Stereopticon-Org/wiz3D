@@ -105,7 +105,8 @@ public:
         if (offs.empty()) return false;
         CameraMove cam;
         if (!ctx.BoundCameraMove(cam)) { ++m_skipped; ctx.RetryEdit(); return false; }
-        const double b = wiz3D_GetEffectiveEyeShift() * ctx.EyeShiftSign() * cam.p00;
+        // The camera's clip shift x += b * w + t: b = e, t = -p00 * d = -e * c (none where the origin moves).
+        const double b = ctx.DrawEyeSep(false);
         const double t = ctx.MovedOrigin() ? 0.0 : -(double)cam.p00 * cam.d;
         const double axis[3] = { m_world ? cam.right[0] : 1.0, m_world ? cam.right[1] : 0.0, m_world ? cam.right[2] : 0.0 };
         bool edited = false;

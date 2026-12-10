@@ -95,8 +95,9 @@ public:
                        off[kCornerOrigin]);
     }
 
-    // ndc_left = ndc_right - b + b*C/w with b = eyeShift*p00: -b shifts the rays by b/2 of the screen's width (a pixel basis
-    // X spans 2/W of it), and b*C/w moves the camera by eyeShift*C along its right axis.
+    // ndc_left = ndc_right - b + b*C/w with b = e: -b shifts the rays by b/2 of the screen's width (a pixel basis X spans
+    // 2/W of it), and b*C/w moves the camera by t = e*C/p00 along its right axis, p00 the scene camera's. Without one the
+    // rays still take the shift; the camera's move waits for it.
     bool EditRightConstants(Context11Proxy& ctx, const std::string& cbuffer, unsigned char* data, size_t size) override
     {
         const ShaderAnalysis11Result* shader = ctx.EditingShader();
@@ -107,11 +108,13 @@ public:
         const int sizes[kCount] = { 16, 16, 16, 12, 64, 16, 12, 12, 12, 12, 12 };
         for (int i = 0; i < kCount; ++i)
             if ((*off)[i] >= 0 && (size_t)(*off)[i] + sizes[i] > size) return false;
-        const float eyeShift = wiz3D_GetEffectiveEyeShift() * ctx.EyeShiftSign();
-        if (eyeShift == 0.f) return false;
-        const float conv = stereo::Convergence();
-        const float b = stereo::FallbackB(eyeShift);
-        if (b == 0.f) { ++m_noCamera; ctx.RetryEdit(); return false; }
+        const float b = ctx.DrawEyeSep(false);
+        if (b == 0.f) return false;
+        const float conv = ctx.DrawConvergence(ctx.EditAtDispatch());
+        const float p00 = stereo::SceneP00();
+        float t = 0.f;
+        const bool haveCamera = stereo::SceneCameraOffset(b, conv, t);
+        if (!haveCamera) { ++m_noCamera; ctx.RetryEdit(); }
 
         // Frustum corners (the tiled-lighting dispatch): ray = TL + (TR-TL)*u + (BL-TL)*v, u over the screen's width.
         if ((*off)[kTL] >= 0 && (*off)[kTR] >= 0 && (*off)[kBL] >= 0 && (*off)[kCornerOrigin] >= 0)
@@ -133,7 +136,7 @@ public:
             {
                 const float s = 0.5f * b * d[k];
                 tl[k] -= s; tr[k] -= s; bl[k] -= s;
-                o[k] += eyeShift * conv * d[k] / nd;
+                o[k] += t * d[k] / nd;
                 m_right[k] = d[k] / nd;
             }
             m_haveRight = true;
@@ -146,9 +149,9 @@ public:
         // consumer's translation moves, along this frame's camera right axis from the bases and corners.
         if ((*off)[kX] < 0 || (*off)[kY] < 0 || (*off)[kZ] < 0)
         {
-            if ((*off)[kConsumer] < 0) return false;
+            if ((*off)[kConsumer] < 0 || !haveCamera) return false;
             if (!m_haveRight) { ++m_noCamera; ctx.RetryEdit(); return false; }
-            const float e[3] = { eyeShift * conv * m_right[0], eyeShift * conv * m_right[1], eyeShift * conv * m_right[2] };
+            const float e[3] = { t * m_right[0], t * m_right[1], t * m_right[2] };
             float* t = (float*)(data + (*off)[kConsumer]);
             for (int row = 0; row < 4; ++row) t[row * 4 + 3] += t[row * 4] * e[0] + t[row * 4 + 1] * e[1] + t[row * 4 + 2] * e[2];
             ++m_rayConsumers;
@@ -173,6 +176,7 @@ public:
             for (int k = 0; k < 4; ++k) Z[k] -= corner * X[k];
             if (m_far > 0.f)
             {
+                // t * mx / |X|, |X| = 2 * far / (W * p00): the right axis' image moved by t, with no p00 left in it.
                 const float origin = b * conv * halfW * m[0] / m_far;
                 for (int k = 0; k < 4; ++k) o[k] += origin * X[k];
             }
@@ -189,7 +193,7 @@ public:
             ++m_rejected;
             return false;
         }
-        const float e[3] = { eyeShift * conv * X[0] / nx, eyeShift * conv * X[1] / nx, eyeShift * conv * X[2] / nx };
+        const float e[3] = { t * X[0] / nx, t * X[1] / nx, t * X[2] / nx };
         for (int k = 0; k < 3; ++k) { Z[k] -= b * halfW * X[k]; m_right[k] = X[k] / nx; }
         m_haveRight = true;
         if ((*off)[kOrigin] >= 0)
@@ -206,7 +210,7 @@ public:
             ++m_consumers;
         }
         ++m_bases;
-        m_far = nx * halfW * (b / eyeShift);   // the camera's far plane, for the shadow-space origin
+        if (p00 > 0.f) m_far = nx * halfW * p00;   // the camera's far plane, for the shadow-space origin
         return true;
     }
 

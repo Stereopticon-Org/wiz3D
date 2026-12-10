@@ -132,17 +132,21 @@ HRESULT CWideSwapChain::InitializeMode( D3DSURFACE_DESC &RenderTargetDesc )
 		D3DSURFACE_DESC DepthStencilDesc;
 		ZeroMemory( &DepthStencilDesc, sizeof(DepthStencilDesc) );
 		NSCALL(m_pPrimaryDepthStencil->GetDesc( &DepthStencilDesc ));
-		if (!gInfo.MonoDepthStencilTextures && (GINFO_REPLACEDSSURFACES || (gInfo.ExtractDepthBuffer && (gInfo.ModeObtainingDepthBuffer == 0))) && 
-			m_MultiSampleType == D3DMULTISAMPLE_NONE)
+		// A sampleable wide depth texture in place of the auto depth-stencil, always tried: for depth assist (whether it
+		// is on yet or not), the legacy extract path and the debug replacement alike; an ordinary wide surface when it
+		// cannot be made (MayUseDepthSource: multisampled, format, the profile's DepthAssistDepthBuffer off).
+		bool bReplaced = false;
 		{
-			// debug texture
-			CComPtr<IDirect3DTexture9> pWideTex;
-			NSCALL(GetBaseDevice()->CreateTexture(m_BackBufferSizeBeforeScaling.cx, m_BackBufferSizeBeforeScaling.cy, 1, D3DUSAGE_DEPTHSTENCIL, 
-				GetBaseDevice()->m_DepthTexturesFormat24, D3DPOOL_DEFAULT, &pWideTex, NULL )); // use internal method
-			m_pWidePrimaryDepthStencil = m_pMainDepthStencilSurface;
-			DEBUG_TRACE1(_T("\tReplaced DS surface by texture\n"));
+			if (SUCCEEDED(GetBaseDevice()->CreateDepthSourceSurface(m_BackBufferSizeBeforeScaling.cx, m_BackBufferSizeBeforeScaling.cy,
+				DepthStencilDesc.Format, m_MultiSampleType, &m_pWidePrimaryDepthStencil)))
+			{
+				bReplaced = true;
+				// The right eye's clears go through the offset, as for a surface set by SetDepthStencilSurface.
+				GetWideD3D9Device()->m_pDepthOffset = CWideStereoRenderer::GetOffset(m_pWidePrimaryDepthStencil);
+				DEBUG_TRACE1(_T("\tReplaced DS surface by texture\n"));
+			}
 		}
-		else
+		if (!bReplaced)
 		{
 			NSCALL_TRACE_RES(GetD3D9Device().CreateDepthStencilSurface(
 				Width, Height, DepthStencilDesc.Format, 
@@ -187,6 +191,7 @@ HRESULT CWideSwapChain::InitializeMode( D3DSURFACE_DESC &RenderTargetDesc )
 		}
 		SetMcClaudFlag(m_pWidePrimaryDepthStencil);
 		GetBaseDevice()->m_DepthStencil.Init(m_pWidePrimaryDepthStencil, NULL);
+		GetBaseDevice()->OnDepthStencilBound();
 	}
 
 	return hResult;

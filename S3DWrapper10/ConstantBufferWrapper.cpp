@@ -2,6 +2,7 @@
 #include "ConstantBufferWrapper.h"
 #include "D3DDeviceWrapper.h"
 #include "ShaderWrapper.h"
+#include "StereoState.h"       // ShaderConvergence
 
 D3D10DDI_HRESOURCE UnwrapCurrentViewCBHandle(D3DDeviceWrapper* pWrapper, UINT index, D3D10DDI_HRESOURCE handle, SHADER_PIPELINE shaderType )
 {
@@ -389,21 +390,21 @@ public:
 			m_CurrentConvergenceShift = m_ShaderData.ConvergenceShift;
 		}
 
-		// 0.4.3: Add global user ConvergenceShift (Alt+Numpad +/-) on top of
-		// per-shader profile shift. Default 0.0f so users who don't press the
-		// hotkey see no behaviour change. Mirrors the DX9 wiring in
-		// BaseStereoRenderer_Main.cpp AutoDetectStereoSettings.
-		m_CurrentConvergenceShift += pWrp->m_Input.ConvergenceShift;
-
+		const wiz3d::stereo::StereoFrame frame = wiz3d::stereo::Snapshot((wiz3d::stereo::EyeMode)gInfo.SeparationMode);
 		if (gInfo.VertexShaderModificationMethod < 2)
 		{
+			// x += m31 * z + m41 * w, with m31 = e * C / Q and m41 = e - e * C of the synthetic projection
+			// (UpdateProjectionMatrix: near plane 1, Q = 1 to seven digits). The shader's own convergence C' takes m31
+			// to e * C' / Q and gives the difference back to m41.
 			float m31 = m_CurrentMeshMultiplier * pWrp->GetTransformationMatrix(vi)._31;
-			if (m31 != 0.0f && m_CurrentConvergenceShift != 0.0f)
-			{
-				float One_div_ZPS = pWrp->m_Input.GetActivePreset()->One_div_ZPS;
-				m31 = m31 / One_div_ZPS * (One_div_ZPS + m_CurrentConvergenceShift);
-			}
 			float m41 = m_CurrentMeshMultiplier * pWrp->GetTransformationMatrix(vi)._41;
+			if (m31 != 0.0f && m_CurrentConvergenceShift != 0.0f && frame.convergence != 0.0f)
+			{
+				const float shaderConvergence = wiz3d::stereo::ShaderConvergence(frame.convergence, m_CurrentConvergenceShift);
+				const float m31Shader = m31 * shaderConvergence / frame.convergence;
+				m41 += m31 - m31Shader;
+				m31 = m31Shader;
+			}
 			//--- dp4Vector ---
 			pData[0] = 1; pData[1] = 0; pData[2] = m31; pData[3] = m41;
 			//--- ZNearVector ---
@@ -411,12 +412,11 @@ public:
 		}
 		else
 		{
-			float conv = -(pWrp->m_Input.GetActivePreset()->One_div_ZPS + m_CurrentConvergenceShift);
-			float sep = pWrp->m_Input.GetActivePreset()->StereoBase * m_CurrentMeshMultiplier;
-			if (vi == VIEWINDEX_LEFT)
-				sep *= -1;
+			// x += (w - C) * e, this eye's separation and the shader's convergence.
+			const float sep = (vi == VIEWINDEX_LEFT ? frame.eyeSepLeft : frame.eyeSepRight) * m_CurrentMeshMultiplier;
+			const float conv = wiz3d::stereo::ShaderConvergence(frame.convergence, m_CurrentConvergenceShift);
 			//--- dp4Vector ---
-			pData[0] = sep; pData[1] = conv * conv; pData[2] = 0; pData[3] = m_ShaderData.StereoZNear;
+			pData[0] = sep; pData[1] = conv; pData[2] = 0; pData[3] = m_ShaderData.StereoZNear;
 		}
 	}
 

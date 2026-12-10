@@ -25,6 +25,8 @@ typedef D3DCOLORVALUE DXGI_RGBA;
 #include <d3d10.h>
 #include <dxgi.h>
 #include <dxgi1_2.h>
+#include "ShiftFinderD3D10.h"   // the image correlator, depth assist's only source on DX10
+#include "DepthAssist.h"        // the depth-assist loops
 
 namespace wiz3d
 {
@@ -103,6 +105,9 @@ private:
     void    ReleaseStereoBackBuffer();
     void    ReleaseComposite();
     void    DoComposite();
+    // Depth assist, once per presented frame after the right eye is drawn: the correlator's centre disparity (there is
+    // no scene-depth readback on DX10) into the loops.
+    void    DepthAssistFrame();
 
     IDXGISwapChain*  m_real;
     IDXGISwapChain1* m_real1;    // optional, owned, nullable
@@ -133,6 +138,15 @@ private:
     // chain stays windowed.
     bool                      m_emulateFullscreen = false;
     BOOL                      m_gameFullscreen    = FALSE;
+
+    // Depth assist (DepthAssist.h) and its correlator; the DX10 path draws no laser sight.
+    ShiftFinderD3D10          m_shiftFinder;
+    DepthAssistLoop           m_assist;
+    CorrelatorFrames          m_sfFrames;
+    unsigned                  m_presents = 0;
+    UINT                      m_sfSeenKicks = 0;
+    unsigned                  m_sfKickSeenAt = 0;
+    bool                      m_sfResultPending = false;
 };
 
 } // namespace wiz3d

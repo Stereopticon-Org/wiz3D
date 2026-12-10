@@ -61,13 +61,23 @@ bool LaserSightRenderer9::BuildCrosshairTexture(IDirect3DDevice9* dev)
     }
 
     // DX9 D3DFMT_A8R8G8B8 is stored as (B, G, R, A) in memory, which
-    // matches our DIB-style BGRA buffer above directly.
-    HRESULT hr = dev->CreateTexture(W, H, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT,
+    // matches our DIB-style BGRA buffer above directly. DYNAMIC, as the OSD's textures are: a D3DPOOL_DEFAULT
+    // texture cannot be locked without it (LockRect returns D3DERR_INVALIDCALL), which left the sight undrawn.
+    HRESULT hr = dev->CreateTexture(W, H, 1, D3DUSAGE_DYNAMIC, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT,
                                     &m_tex, nullptr);
-    if (FAILED(hr) || !m_tex) return false;
+    if (FAILED(hr) || !m_tex)
+    {
+        D9Log("[wiz3D] DX9 laser sight: the crosshair texture could not be created (0x%08X); the sight is not drawn\n", (unsigned)hr);
+        return false;
+    }
 
     D3DLOCKED_RECT lr = {};
-    if (FAILED(m_tex->LockRect(0, &lr, nullptr, 0))) return false;
+    hr = m_tex->LockRect(0, &lr, nullptr, D3DLOCK_DISCARD);
+    if (FAILED(hr))
+    {
+        D9Log("[wiz3D] DX9 laser sight: the crosshair texture could not be locked (0x%08X); the sight is not drawn\n", (unsigned)hr);
+        return false;
+    }
     for (int y = 0; y < H; ++y) {
         memcpy((BYTE*)lr.pBits + (size_t)y * lr.Pitch,
                pixels.data() + (size_t)y * W * 4,
@@ -114,9 +124,9 @@ void LaserSightRenderer9::DrawQuad(IDirect3DDevice9* device, float x, float y, f
     device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, verts, sizeof(TLVert));
 }
 
-void LaserSightRenderer9::Render(IDirect3DDevice9* device, UINT bbW, UINT bbH)
+void LaserSightRenderer9::Render(IDirect3DDevice9* device, float centreX, float centreY)
 {
-    if (!device || bbW == 0 || bbH == 0) return;
+    if (!device) return;
     if (m_initFailed) return;
     if (!m_initDone && !Init(device)) return;
     if (!gInfo.Input.LaserSightEnable) return;
@@ -126,13 +136,10 @@ void LaserSightRenderer9::Render(IDirect3DDevice9* device, UINT bbW, UINT bbH)
         if (!BuildCrosshairTexture(device)) return;
     }
 
+    // Texels land on pixels when the quad's corner is half a pixel up and left of a pixel centre.
     const float spriteSize = (float)kSpriteSize;
-    const float relX = gInfo.LaserSightXCoordinate;
-    const float relY = gInfo.LaserSightYCoordinate;
-    const float halfW = (float)bbW * 0.5f;
-    const float cxL = relX * halfW - spriteSize * 0.5f;
-    const float cxR = halfW + relX * halfW - spriteSize * 0.5f;
-    const float cy  = relY * (float)bbH - spriteSize * 0.5f;
+    const float x = floorf(centreX + 0.5f) - spriteSize * 0.5f - 0.5f;
+    const float y = floorf(centreY + 0.5f) - spriteSize * 0.5f - 0.5f;
 
     IDirect3DStateBlock9* sb = nullptr;
     if (FAILED(device->CreateStateBlock(D3DSBT_ALL, &sb)) || !sb) return;
@@ -158,8 +165,7 @@ void LaserSightRenderer9::Render(IDirect3DDevice9* device, UINT bbW, UINT bbH)
     device->SetSamplerState(0, D3DSAMP_ADDRESSU,  D3DTADDRESS_CLAMP);
     device->SetSamplerState(0, D3DSAMP_ADDRESSV,  D3DTADDRESS_CLAMP);
 
-    DrawQuad(device, cxL, cy, spriteSize, spriteSize);
-    DrawQuad(device, cxR, cy, spriteSize, spriteSize);
+    DrawQuad(device, x, y, spriteSize, spriteSize);
 
     device->SetTexture(0, nullptr);
     sb->Apply();

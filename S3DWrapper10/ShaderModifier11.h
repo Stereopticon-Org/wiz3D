@@ -39,7 +39,7 @@ struct ModifiedVS11
 {
     ID3D11VertexShader* vs = nullptr;       // AddRef'd; released when Device11Proxy dies
     unsigned            cbIndex = 0;        // b<cbIndex> is where modified reads eye data
-    unsigned            dp4Reg  = 0;        // register inside that CB for (sep, convSq, 0, ZNear)
+    unsigned            dp4Reg  = 0;        // register inside that CB for the shift (Context11Proxy::UpdateEyeInfoCB)
     unsigned            zNearReg = 0;       // only valid when z-near-check was emitted
     float               storedZNear = 1.f;  // profile ZNear used at build time (diagnostic)
     float               storedMultiplier = 1.f;

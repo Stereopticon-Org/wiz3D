@@ -27,7 +27,7 @@ Rules that apply to every title:
 - **Pipeline binary caches must be off** where the host has one. A cached pipeline is built without the layer's shader changes, so fixes silently do nothing. The table names the setting per host.
 - **Launchers that update or repair the install** can put their own `vulkan-1.dll` back. Copy the proxy again after an update.
 - **Log:** `wiz3D_Logs\S3DWrapperVK.log` in the folder holding the layer, or `%LOCALAPPDATA%\wiz3D\` when that folder is read-only. Its first row names the profile it matched.
-- **Your tuned separation and convergence** are saved to `UserProfile.xml` next to the game's `.exe` five seconds after the last change. In a read-only game folder they are not saved.
+- **Your tuned separation, convergence, depth-assist mode and auto-convergence budget** are saved to `UserProfile.xml` next to the game's `.exe` five seconds after the last change. In a read-only game folder they are not saved.
 
 ### When a `vulkan-1.dll` is already there, or is refused
 
@@ -88,14 +88,19 @@ Then relaunch via the `.cmd`.
 |---|---|
 | Numpad `*` | Stereo on / off |
 | Numpad `+` / `-` | Separation |
-| Shift + Numpad `+` / `-` | Screen plane (convergence). It can cross zero, as on DX11. |
-| Numpad `7` / `8` / `9` | Presets |
+| Shift + Numpad `+` / `-` | Screen plane (convergence) |
+| Alt + Numpad `+` / `-` | Auto-convergence budget |
+| Numpad `/` | Depth assist: auto-convergence, autofocus, off |
+| Ctrl + Numpad `/` | Laser sight |
+| Numpad `7` / `8` / `9` | Convergence presets: tuned, half, double |
 | Ctrl + F12 | Stereo screenshot: both eyes at full size, right eye in the left half, in `Pictures\wiz3D Screenshots\<profile>\` |
 | Shift + F1 | Hotkey list |
 | Ctrl + F1 | Status strip + FPS |
 | Ctrl + F5 | Reset the preset values to the loaded ones |
 
-Auto-focus, the laser sight, ShaderHunter and the Alt + Numpad convergence shift have no effect under Vulkan.
+The keys mean what they do on DX9 / DX11: see [Hotkeys](Hotkeys#what-the-numbers-mean). ShaderHunter has no effect under Vulkan.
+
+Depth assist and the laser sight read the game's depth buffer. The layer works out what the depth values mean either from the game's camera projection, where it detects one, or by comparing the two eyes' depth buffers, which takes about a second of a scene with some depth in it (the log shows `[depth] calibrated ...`). Until one of those succeeds, they compare the left and right images at the centre of the screen instead. That comparison runs only on the side-by-side and SR weave outputs, only for 8-bit, 10-bit and 16-bit float swapchains, and not while DLSS Frame Generation over Streamline is on. The laser sight does work with frame generation: it is drawn over every presented frame, generated ones included. With neither source, auto-convergence and autofocus keep the last convergence they had (your own, if they never had a reading) and the laser sight stays where it was (at the screen plane, if it never had a reading).
 
 ## Games
 

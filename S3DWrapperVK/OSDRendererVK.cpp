@@ -99,10 +99,14 @@ struct OsdState
     // The status strip shows for two seconds after a stereo setting changes (ShowOSD 1).
     ULONGLONG statusUntil = 0;
     unsigned  lastPreset = (unsigned)-1;
-    float     lastStereoBase = -1.f, lastOneDivZps = -1.f;
+    float     lastSeparation = 0.f, lastConvergence = 0.f, lastBudget = 0.f;
+    int       lastDepthAssist = 0;
     bool      lastSwapEyes = false;
-    // What each slot last drew, so unchanged text is not drawn again.
+    // What each slot last drew, so unchanged text is not drawn again. The status strip's own numbers (a depth-assist
+    // convergence) redraw it at most every kStatusRedrawMs; a changed setting redraws it at once (statusForce).
     wchar_t lastStatus[128] = {};
+    ULONGLONG statusDrawnAt = 0;
+    bool      statusForce = false;
     wchar_t lastFps[32] = {};
     bool    helpDrawn = false;
 };
@@ -475,10 +479,13 @@ bool WantStatus(const OsdState* o)
     return GetTickCount64() < o->statusUntil;
 }
 
-// DX11's strip: "Conv" is the convergence shift, "Screen Plane" the zero-parallax depth 1/One_div_ZPS.
-// Hunt-mode override: when ShaderHunterVK is active the status strip shows the
+const ULONGLONG kStatusRedrawMs = 250;
+
+// The status line every OSD shows (wiz3d::stereo::FormatOsdStatusW): preset, separation, convergence and the depth
+// assist's state. Hunt-mode override: when ShaderHunterVK is active the status strip shows the
 // HUNT state instead of the preset telemetry (mirrors OSDRenderer.cpp:664-698).
-void BuildStatusText(wchar_t* out, size_t cap)
+// Returns true for the stereo status line, whose redraws UpdateSlots spaces out.
+bool BuildStatusText(wchar_t* out, size_t cap)
 {
     const HunterState hShared = HunterGetState();
     // Numpad 3 save-toast wins over everything else for its 2.5 s life: the
@@ -486,7 +493,7 @@ void BuildStatusText(wchar_t* out, size_t cap)
     if (hShared.flashDeadline && (uint64_t)GetTickCount64() < hShared.flashDeadline && hShared.flashLeaf[0])
     {
         _snwprintf_s(out, cap, _TRUNCATE, L"Shader saved: %hs", hShared.flashLeaf);
-        return;
+        return false;
     }
     if (HunterIsActive())
     {
@@ -511,14 +518,14 @@ void BuildStatusText(wchar_t* out, size_t cap)
                          (h.hiddenStage == HuntStage::VS ? "VS" : "FS"),
                          h.hiddenCRC, h.drawsForHidden, h.cycleIdx, h.cycleSize);
         }
-        return;
+        return false;
     }
-    const CameraPreset* p = gInfo.Input.GetActivePreset();
-    const float sepPercent = p ? p->StereoBase / 0.008f : 0.f;
-    const float screenPlane = (p && p->One_div_ZPS != 0.f) ? 1.f / p->One_div_ZPS : 0.f;
-    _snwprintf_s(out, cap, _TRUNCATE, L"wiz3D   |   Preset %d   |   Sep %.0f%%   |   Conv %+.2f   |   Screen Plane %.2f%s%s",
-                 (int)gInfo.Input.ActivePreset + 1, sepPercent, gInfo.Input.ConvergenceShift, screenPlane,
-                 (p && p->AutoFocusEnable) ? L"   |   AutoFocus" : L"", gInfo.Input.SwapEyes ? L"   |   Eyes Swapped" : L"");
+    static const wchar_t kPrefix[] = L"wiz3D   |   ";
+    const size_t n = _countof(kPrefix) - 1;
+    if (cap <= n) { if (cap) out[0] = 0; return true; }
+    wcscpy_s(out, cap, kPrefix);
+    wiz3d::stereo::FormatOsdStatusW(out + n, cap - n, L"   |   ");
+    return true;
 }
 
 // The texts whose content changed since they were last drawn.
@@ -528,9 +535,12 @@ void UpdateSlots(OsdState* o, bool wantStatus, bool wantFps, bool wantHelp)
     if (wantStatus)
     {
         wchar_t text[128];
-        BuildStatusText(text, _countof(text));
-        if (wcscmp(text, o->lastStatus) != 0)
+        const bool spaced = BuildStatusText(text, _countof(text));
+        const ULONGLONG now = GetTickCount64();
+        if (wcscmp(text, o->lastStatus) != 0 && (!spaced || o->statusForce || now - o->statusDrawnAt >= kStatusRedrawMs))
         {
+            o->statusDrawnAt = now;
+            o->statusForce = false;
             OsdSlot& s = o->slots[kStatus];
             SlotClear(s);
             const RECT r = { 12, 4, s.w - 12, s.h - 4 };
@@ -561,7 +571,7 @@ void UpdateSlots(OsdState* o, bool wantStatus, bool wantFps, bool wantHelp)
         static const Row kRows[] = {
             { TOGGLE_STEREO,              (EventId)-1,                    L"Toggle stereo on / off" },
             { INCREASE_STEREOBASE,        DECREASE_STEREOBASE,            L"Separation (depth strength)" },
-            { INCREASE_CONVERGENCE_SHIFT, DECREASE_CONVERGENCE_SHIFT,     L"Convergence shift" },
+            { INCREASE_CONVERGENCE_SHIFT, DECREASE_CONVERGENCE_SHIFT,     L"Auto-convergence budget" },
             { SET_PRESET_1,               SET_PRESET_3,                   L"Preset Low / Default / Strong" },
             { SCREENSHOT,                 (EventId)-1,                    L"Stereo screenshot" },
             { TOGGLE_HOTKEY,              (EventId)-1,                    L"Toggle this hotkey list" },
@@ -801,16 +811,25 @@ void OsdTick(DeviceData* d)
         o->framesSinceSample = 0;
         o->lastFpsSample = now;
     }
-    const CameraPreset* p = gInfo.Input.GetActivePreset();
-    const float stereoBase = p ? p->StereoBase : 0.f, oneDivZps = p ? p->One_div_ZPS : 0.f;
-    const bool swapEyes = gInfo.Input.SwapEyes != 0;
+    // The settings, not the depth assist's published convergence, which may move every frame.
     const unsigned preset = gInfo.Input.ActivePreset;
+    const CameraPreset* p = preset < 3 ? &gInfo.Input.Preset[preset] : nullptr;
+    const float separation = gInfo.Input.Separation, convergence = p ? p->Convergence : 0.f;
+    const int depthAssist = p ? p->DepthAssist : 0;
+    const float budget = gInfo.Input.AutoConvergenceBudget;
+    const bool swapEyes = gInfo.Input.SwapEyes != 0;
     const bool first = o->lastPreset == (unsigned)-1;
-    if (!first && (preset != o->lastPreset || stereoBase != o->lastStereoBase || oneDivZps != o->lastOneDivZps || swapEyes != o->lastSwapEyes))
+    if (!first && (preset != o->lastPreset || separation != o->lastSeparation || convergence != o->lastConvergence ||
+                   depthAssist != o->lastDepthAssist || budget != o->lastBudget || swapEyes != o->lastSwapEyes))
+    {
         o->statusUntil = now + 2000;
+        o->statusForce = true;
+    }
     o->lastPreset = preset;
-    o->lastStereoBase = stereoBase;
-    o->lastOneDivZps = oneDivZps;
+    o->lastSeparation = separation;
+    o->lastConvergence = convergence;
+    o->lastDepthAssist = depthAssist;
+    o->lastBudget = budget;
     o->lastSwapEyes = swapEyes;
 }
 

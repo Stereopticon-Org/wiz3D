@@ -44,8 +44,10 @@ $modes = @(
 # Write a UserProfile with every testable feature on. Schema mirrors the
 # one S3DAPI/ReadData.cpp parses: Input elements (LaserSightEnable,
 # StereoActive, SwapEyes...) are DIRECT children of <Profile>, not nested
-# inside an <Input> wrapper. <Presets> container holds per-index <Preset>
-# entries (Active attribute picks the preset the user was on). See
+# inside an <Input> wrapper. Separation is one value per game, a direct
+# child of <Profile> next to <AutoConvergenceBudget>; a preset holds only
+# its Convergence and DepthAssist. <Presets> container holds per-index
+# <Preset> entries (Active attribute picks the preset the user was on). See
 # C:\Users\<user>\AppData\Roaming\wiz3D\UserProfile.xml on a real install
 # for canonical layout.
 $up = @'
@@ -55,10 +57,11 @@ $up = @'
     <File Name="vk_smoketest.exe"/>
     <StereoActive Value="1"/>
     <LaserSightEnable Value="1"/>
+    <Separation Value="0.050000"/>
     <Presets Active="0">
-      <Preset Index="0"><AutoFocusEnable Value="1"/><One_div_ZPS Value="0.100000"/><StereoBase Value="0.160000"/></Preset>
-      <Preset Index="1"><AutoFocusEnable Value="1"/><One_div_ZPS Value="0.100000"/><StereoBase Value="0.160000"/></Preset>
-      <Preset Index="2"><AutoFocusEnable Value="1"/><One_div_ZPS Value="0.100000"/><StereoBase Value="0.160000"/></Preset>
+      <Preset Index="0"><Convergence Value="10.000000"/><DepthAssist Value="AutoFocus"/></Preset>
+      <Preset Index="1"><Convergence Value="10.000000"/><DepthAssist Value="AutoFocus"/></Preset>
+      <Preset Index="2"><Convergence Value="10.000000"/><DepthAssist Value="AutoFocus"/></Preset>
     </Presets>
   </Profile>
 </Profiles>

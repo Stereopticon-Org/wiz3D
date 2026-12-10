@@ -594,8 +594,8 @@ void D3DDeviceWrapper::DrawOSD( D3DSwapChain* pSwapChain_, float fFrameTimeDelta
 		ShiftFinder10* pShift = pSwapChain->GetShiftFinder();
 		if(pShift->IsInitializedSuccessfully())
 		{
-			//--- find new shift ---
-			if((m_Input.GetActivePreset()->AutoFocusEnable || m_Input.LaserSightEnable))
+			//--- find new shift (the laser sight's; this path has no depth assist) ---
+			if(m_Input.LaserSightEnable)
 			{
 				pShift->FindShift(pRes->GetMethodResourceLeft(), pRes->GetMethodResourceRight(), m_FrameIndex);
 			}
@@ -732,26 +732,12 @@ void D3DDeviceWrapper::DrawInfo( D3DSwapChain* pSwapChain_ )
 	if( gInfo.ShowOSD && m_nOSDShowTimeLeft.QuadPart > 0 )
 	{
 		szCameraInfo << g_LocalData.GetText(LT_Preset) << L" " << m_Input.ActivePreset + 1 << L"\n";
-		if( m_Input.GetActivePreset()->One_div_ZPS == 0.f )
-			szCameraInfo << g_LocalData.GetText(LT_ConvergenceINF) << L"\n";
-		else
-			szCameraInfo << g_LocalData.GetText(LT_Convergence) << L" = " << std::fixed << std::setprecision(4) << -m_Input.GetActivePreset()->One_div_ZPS << L"\n";
+		szCameraInfo << g_LocalData.GetText(LT_Convergence) << L" = " << std::fixed << std::setprecision(4) << m_Input.GetActivePreset()->Convergence << L"\n";
 
-		//--- show Separation as % ---
-		bool separationValid = true;	
-		if(m_Input.GetActivePreset()->AutoFocusEnable)
-		{
-			if(!pSwapChain_->GetShiftFinder()->IsCurrentShiftValid() || 
-				(pSwapChain_->GetShiftFinder()->IsShiftToHoldValid() && m_FrameIndex == pSwapChain_->GetShiftFinder()->GetShiftInValidationFrame()))
-				separationValid = false;
-		}
-
+		//--- show Separation as % of the screen width; this path has no depth assist ---
 		szCameraInfo << g_LocalData.GetText(LT_Separation) << L" = " << std::fixed << std::setprecision(2) << 
-			SEPARATION_TO_PERCENT(m_Input.GetActivePreset()->StereoBase) << L"%\n" <<
-			g_LocalData.GetText(LT_AutoFocus) << L" " <<
-			(m_Input.GetActivePreset()->AutoFocusEnable ? g_LocalData.GetText(LT_ON) : g_LocalData.GetText(LT_OFF));
-		if (!separationValid)
-			szCameraInfo << L" " << g_LocalData.GetText(LT_tooMuchSeparation);
+			m_Input.Separation * 100.f << L"%\n" <<
+			g_LocalData.GetText(LT_AutoFocus) << L" " << g_LocalData.GetText(LT_OFF);
 		szCameraInfo << L"\n";
 
 		if (m_Input.SwapEyes)
@@ -961,13 +947,13 @@ void D3DDeviceWrapper::DoPresent(  )
 	float fFrameTimeDelta = float(pSwapChain->m_nFrameTimeDelta.QuadPart) / float(m_nFreq.QuadPart);
 
 	//--- optimization ---
-	//--- do not check m_AutoFocus.IsInitializedSuccessfully() because enough ---
-	//--- checking of m_AutoFocus.IsCurrentShiftValid() flag in this case     ---
+	//--- do not check pShift->IsInitializedSuccessfully() because enough ---
+	//--- checking of pShift->IsCurrentShiftValid() flag in this case     ---
 	//--- we can use valid shift value regardless input changing ---
 	ShiftFinder10* pShift = pSwapChain->GetShiftFinder();
 	if(m_Input.StereoActive && pShift->IsCalculationComplete() && pShift->IsCurrentShiftValid())
 	{
-		//--- we can use m_AutoFocus data here ---
+		//--- we can use the shift data here ---
 		if(m_Input.LaserSightEnable)
 			pSwapChain->GetLaserSightData()->SetShift(pShift->GetCurrentShift(), gInfo.SeparationMode);
 	}
@@ -985,19 +971,7 @@ void D3DDeviceWrapper::DoPresent(  )
 	}
 	else
 	{
-		//--- optimization ---
-		//--- do not check m_AutoFocus.IsInitializedSuccessfully() because enough ---
-		//--- checking of m_AutoFocus.IsCurrentShiftValid() flag in this case     ---
-		if(m_Input.StereoActive && pShift->IsCalculationComplete() && pShift->IsCurrentShiftValid())
-		{
-			if(m_Input.GetActivePreset()->AutoFocusEnable)
-			{
-				gKbdHook.m_Access.Enter(); // one thread is beginning
-				m_AutoFocus.UpdateZPS(pShift, gInfo.Input.GetActivePreset());
-				updatedInput = gInfo.Input;
-				gKbdHook.m_Access.Leave(); 
-			}
-		}
+		//--- no depth assist on this path (see UpdateProjectionMatrix) ---
 		if (m_nWriteSettingsAfter.QuadPart > 0)
 		{
 			if (m_nWriteSettingsAfter.QuadPart > m_nGlobalFrameTimeDelta.QuadPart)
@@ -1418,12 +1392,14 @@ bool D3DDeviceWrapper::UseStereoCommandBuffer() const
 	return IsStereoActive() && (m_DeviceState.m_IsRTStereo || m_DeviceState.m_IsDSStereo || m_DeviceState.m_IsUAVStereo);
 }
 
+// The legacy driver-interface path (hooks installed only with UseCOMWrap=0) received the clip-space A/B change only
+// (wiz3d::stereo::Dx9AB from the frame's separation and convergence, as DX9's UpdateProjectionMatrix); it has not been
+// run since COM-wrap became the default, and it has no depth assist. See docs\stereo_controls_migration_plan.md.
 void D3DDeviceWrapper::UpdateProjectionMatrix( ) 
 {
 	DEBUG_TRACE3(_T("\nUpdateProjection beginning\n"));
 
-	float cameraShift = m_Input.GetActivePreset()->StereoBase * 0.5f;
-	float One_div_ZPS = m_Input.GetActivePreset()->One_div_ZPS;
+	const wiz3d::stereo::StereoFrame frame = wiz3d::stereo::Snapshot((wiz3d::stereo::EyeMode)gInfo.SeparationMode);
 	float aspectRatio;
 	if (!m_SwapChainsMap.empty())
 	{
@@ -1445,59 +1421,12 @@ void D3DDeviceWrapper::UpdateProjectionMatrix( )
 	D3DXMATRIXA16 invProjection;
 	D3DXMatrixInverse(&invProjection, NULL, &projMatrix);
 
+	// Each eye's clip separation by gInfo.SeparationMode, into the A and B rows of the synthetic projection above.
 	float A, B;
-	float scale;
-	//if (FALSE)
-	//{
-	//	m_OldMinZ = m_ViewPort.MinZ;
-	//	m_OldMaxZ = m_ViewPort.MaxZ;
-	//	DEBUG_TRACE3(_T("MinZ %f, MaxZ %f:\n"), m_ViewPort.MinZ, m_ViewPort.MaxZ); 
-	//	if (m_OldMinZ != 0.0f)
-	//	{
-	//		DEBUG_TRACE3(_T("Warning: MinZ != 0.0\n")); 
-	//	}
-	//	scale = m_OldMaxZ /*- m_OldMinZ*/;
-	//	scale = scale > 0.0f ? (1.0f / scale) : (1.0f / 1e-10f);
-	//}
-	//else
-	{
-		scale = 1.0f;
-	}
-
-	// left
-	switch(gInfo.SeparationMode)
-	{
-	case 0:
-		A   = -cameraShift * One_div_ZPS;
-		B   =  cameraShift * scale;
-		break;
-	case 1:
-		A   =  0;
-		B   =  0;
-		break;
-	default:
-		A   = -2 * cameraShift * One_div_ZPS;
-		B   =  2 * cameraShift * scale;
-		break;
-	}
+	wiz3d::stereo::Dx9AB(frame.eyeSepLeft, frame.convergence, projMatrix._11, projMatrix._34, A, B);
 	CalculateMatrix(VIEWINDEX_LEFT, A, B, &projMatrix, &invProjection);
 
-	// right
-	switch(gInfo.SeparationMode)
-	{
-	case 0:
-		A  = -A;
-		B  = -B;
-		break;
-	case 1:
-		A  =  2 * cameraShift * One_div_ZPS;
-		B  = -2 * cameraShift * scale;
-		break;
-	default:
-		A  =  0;
-		B  =  0;
-		break;
-	}
+	wiz3d::stereo::Dx9AB(frame.eyeSepRight, frame.convergence, projMatrix._11, projMatrix._34, A, B);
 	CalculateMatrix(VIEWINDEX_RIGHT, A, B, &projMatrix, &invProjection);
 
 	DEBUG_TRACE3(_T("End of UpdateProjectionMatrix\n"));

@@ -164,4 +164,22 @@ namespace NonWide
 		return hResult;
 	}
 
+	HRESULT (__stdcall IDirect3DSurface9::*Original_DepthTexSurface_GetDesc)(D3DSURFACE_DESC *pDesc);
+
+	PROXYSTDMETHOD(DepthTexSurface_GetDesc)(IDirect3DSurface9* This, D3DSURFACE_DESC *pDesc)
+	{
+		HRESULT hResult = (This->*Original_DepthTexSurface_GetDesc)(pDesc);
+		// The hooked code serves every surface of its kind: only a depth texture is looked up.
+		if (CalledFromApp() && SUCCEEDED(hResult) && pDesc && (pDesc->Usage & D3DUSAGE_DEPTHSTENCIL) &&
+			(pDesc->Format == FOURCC_INTZ || pDesc->Format == FOURCC_DF24 || pDesc->Format == FOURCC_DF16 ||
+			 pDesc->Format == FOURCC_RAWZ))
+		{
+			DepthSourceTag tag;
+			DWORD size = sizeof(tag);
+			if (SUCCEEDED(This->GetPrivateData(DepthSourceTag_GUID, &tag, &size)) && size == sizeof(tag))
+				pDesc->Format = tag.originalFormat;
+		}
+		return hResult;
+	}
+
 }

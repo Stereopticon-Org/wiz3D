@@ -8,6 +8,7 @@ Common problems, in rough order of how often they come up.
 2. **Wrong API folder.** If the game is DX9 and you copied DX10-11 DLLs, the wrong `d3d9.dll` isn't being proxied so the game sees nothing special — but a `d3d11.dll`+`dxgi.dll` next to a DX9 exe can still confuse some anti-cheat / crash handlers.
 3. **Antivirus / EAC / BattlEye.** wiz3D is a proxy DLL. Any kernel-level anti-cheat will reject it. There's no workaround — those games are off-limits.
 4. **Missing OutputMethods subfolder.** The output compositors live in `OutputMethods/` next to the main wrappers. Must be copied as a sibling folder, not flattened.
+5. **DLLs from different wiz3D builds.** `S3DAPI.dll` and the other wiz3D DLLs next to it must come from the same release. Copy the whole folder again rather than one file.
 
 ## Numpad 4 seems to work but Ctrl+F5 wipes my settings
 
@@ -29,7 +30,7 @@ This is almost always a **write-permission problem**, not a wiz3D bug.
 
 Ctrl+F5 reloads **from disk**. Anything you tuned that hasn't been auto-persisted to `UserProfile.xml` is thrown away.
 
-- **StereoBase, One_div_ZPS, ConvergenceShift, preset-switch, StereoActive, AutoFocusEnable** — these auto-save ~5s after you stop adjusting. Ctrl+F5 keeps them. If you Ctrl+F5 immediately after an adjustment, the deferred write may not have fired yet — pause a beat first.
+- **Separation, convergence, depth-assist mode, auto-convergence budget, preset-switch, StereoActive** — these auto-save ~5s after you stop adjusting. Ctrl+F5 keeps them. If you Ctrl+F5 immediately after an adjustment, the deferred write may not have fired yet — pause a beat first.
 - **ShaderHunter Mono CRCs** — these save when you press Numpad 4 inside Hunter. If you didn't press Numpad 4, the mono-ing doesn't survive Ctrl+F5.
 
 ## Stereo looks wrong (inverted / cross-eyed / flat)
@@ -37,6 +38,20 @@ Ctrl+F5 reloads **from disk**. Anything you tuned that hasn't been auto-persiste
 - **Inverted depth** — things sticking out of the screen that should be inside, or vice versa. Set `<SwapEyes Value="1"/>` in `UserProfile.xml` for this game, or add the game-specific profile override in `BaseProfile.xml`.
 - **Flat / monoscopic** — stereo turned off? Press **Numpad *** to toggle. If it stays flat, check `wiz3D_Config.xml` for `<StereoActive Value="1"/>`.
 - **UI floats at wrong depth** — standard per-game ShaderFix territory. Enter ShaderHunter (**Ctrl+Numpad 0**), cycle shaders with Numpad 1/2, press Numpad 4 on the UI one(s) to mark them mono. See [ShaderHunter](ShaderHunter).
+
+## Depth changed after updating, or the screen plane moves by itself
+
+Builds with the current stereo controls (see [Hotkeys → What the numbers mean](Hotkeys#what-the-numbers-mean)) behave differently from older ones:
+
+- **Depth is stronger.** The default separation is 5% of the screen width, several times what most old settings gave. Lower it with **Numpad -**; it is one value for the game, whichever preset is active.
+- **Your old separation is gone.** An old `UserProfile.xml` keeps each preset's convergence, but the separation starts at 5%. Retune it once; it is saved again.
+- **Numpad 7 / 8 / 9 now pick a screen plane, not a depth strength.** Preset 1 is the game's tuned convergence (or 10), Presets 2 and 3 are half and double of it, and games start on Preset 1.
+- **The screen plane moves on its own.** That is auto-convergence, now on by default: it pulls the screen plane in when something comes close. Press **Numpad /** twice to turn it off for the current preset, or lower or raise how much pop-out it allows with **Alt + Numpad -** / **+**.
+- **Convergence no longer makes the background shallower.** Use separation for overall depth and convergence only to choose what sits at the screen.
+- **First-person weapons, 3D menus and UI drawn with their own projection** now get the same separation as the scene, so they can sit at a different depth than before. Per-game fixes (`Multiplier`, `<Mono>`) still apply.
+- **DX10 games** now respond to the convergence keys.
+
+**A DX9 game renders wrongly or crashes since updating**: to read depth, wiz3D now creates the game's presented-size depth buffer as a texture it can sample, whether or not depth assist is on, so that switching depth assist or the laser sight on mid-game works without a restart (while both are off, nothing is read). Games that copy their depth buffer themselves are the likely trouble: a copy *from* it is redone by wiz3D (depth only, stencil not copied), but a copy *into* it cannot be done and fails, and `wiz3D_Logs\wiz3D_proxy.log` next to the game (and DebugView) then shows once `[wiz3D] DX9 depth assist: the game copies depth (StretchRect) into a depth surface made sampleable for depth assist, which D3D9 cannot do, so that copy fails; …`. Add `<DepthAssistDepthBuffer Value="0"/>` to the game's profile and restart the game to stop the substitution; depth assist and the laser sight then use only the image comparison at the centre of the screen. The same switch turns off depth-buffer reading for depth assist on DX11 and Vulkan. It does not affect a DX11 game profile's HUD-at-scene-depth fix, which still copies the depth buffer.
 
 ## Mouse cursor visible on both eyes / misaligned in SBS or SR
 

@@ -4,7 +4,8 @@
 */
 
 // <StereoTexture Value="texture" EyeOffset="viewInverse" TanX="float4"/>: our per-eye 3D Vision stereo texture, texel (0,0) =
-// (sep, conv), in the slot the game's shaders read it from: zeros for the left eye, sep = b for the right.
+// (sep, conv) in NVIDIA's convention (a shader computes x += sep * (w - conv)), in the slot the game's shaders read it
+// from: zeros for the left eye (the game's camera), sep = e, the right eye's clip separation, for the right.
 
 #include "StdAfx.h"
 #include "ProfileFeature.h"
@@ -89,8 +90,6 @@ public:
         m_draws = m_rightBinds = m_updates = m_noAxis = 0;
     }
 
-    float CameraP00() const override { return m_camP00; }
-
 private:
     std::vector<std::string>              m_names;
     std::vector<std::pair<DWORD, int>>    m_crcSlots;
@@ -102,7 +101,7 @@ private:
     float    m_right[8] = {};          // sep, conv, eye offset xyz: what [1]/[2] hold
     float    m_axis[3] = {};           // the last view-inverse row 0 read
     int      m_bound[2] = { -1, -1 };  // VS, PS slot taken this draw
-    float    m_camP00 = 0.f;           // 1 / tanX from the last light; the cached projXScale drifts between cameras
+    float    m_camP00 = 0.f;           // 1 / tanX from the last light, published as the scene camera's p00
     unsigned m_draws = 0, m_rightBinds = 0, m_noAxis = 0, m_updates = 0;
 
     // MP3's texture is 8x2 RGBA32F; 3D Vision's is 8x1 (ShadowLib samples v = 0.5, row 1 of an 8x2 = the zero eye offset).
@@ -157,17 +156,20 @@ private:
             Buffer11Proxy* cb = (src && src->viewInvCB < (int)Context11Proxy::kMaxCBs) ? ctx.BoundCB(src == ps, (UINT)src->viewInvCB) : nullptr;
             if (cb && cb->Shadow().size() >= src->viewInvOffset + 12) memcpy(m_axis, cb->Shadow().data() + src->viewInvOffset, 12);
             else ++m_noAxis;
-            // The shader undoes (z - conv) * sep * tanX, so sep = eyeShift / tanX matches the geometry's eyeShift * (z - conv).
+            // The shader undoes (z - conv) * sep * tanX, the view-space form of the geometry's clip shift e * (w - c): sep
+            // = e, conv = c, whatever the camera's tanX.
             float tanX = 0.f;
             Buffer11Proxy* pcb = (ps && ps->projParamsCB >= 0 && ps->projParamsCB < (int)Context11Proxy::kMaxCBs) ? ctx.BoundCB(true, (UINT)ps->projParamsCB) : nullptr;
             if (pcb && pcb->Shadow().size() >= ps->projParamsOffset + 4) memcpy(&tanX, pcb->Shadow().data() + ps->projParamsOffset, 4);
             const bool tanOk = tanX > 1e-3f && tanX < 100.f;
             if (tanOk) { m_camP00 = 1.f / tanX; stereo::PublishCameraP00(m_camP00); }
-            // m41 = -eyeShift*conv*p00 is a camera moved eyeShift*conv along the right axis; b*w is the skew sep undoes.
-            const float eyeShift = wiz3D_GetEffectiveEyeShift() * ctx.EyeShiftSign(), conv = stereo::Convergence(), d = eyeShift * conv;
-            // Without TanX: our last 1/tanX, else the scene camera's p00 (RightCamera, Far Cry 4), else the shear estimate.
-            const float p00 = m_camP00 > 0.f ? m_camP00 : ctx.CameraP00();
-            const float sep = tanOk ? eyeShift / tanX : (p00 > 0.f ? eyeShift * p00 : stereo::FallbackB(eyeShift));
+            // m41 = -e*c is a camera moved d = e*c/p00 along the right axis; e*w is the skew sep undoes. The bound vertex
+            // shader's convergence: the one its geometry was shifted with.
+            const float sep = ctx.DrawEyeSep(false), conv = ctx.DrawConvergence(false);
+            // The eye offset: our last 1/tanX, else the scene camera's p00 (RightCamera, Far Cry 4); none while neither
+            // is known.
+            const float p00 = m_camP00 > 0.f ? m_camP00 : stereo::SceneP00();
+            const float d = p00 > 0.f ? stereo::CameraOffset(sep, conv, p00) : 0.f;
             const float want[8] = { sep, conv, m_axis[0] * d, m_axis[1] * d, m_axis[2] * d, 0.f, 0.f, 0.f };
             if (memcmp(want, m_right, sizeof want) != 0)
             {

@@ -50,9 +50,9 @@ bool PatchFarRaysFS(const uint32_t* code, size_t words, uint32_t stereoSet, std:
 // counts: rays, positions, projections.
 bool PatchEyeRaysCS(const uint32_t* code, size_t words, uint32_t stereoSet, uint32_t projBinding, uint32_t projMembers,
                     std::vector<uint32_t>& out, unsigned* counts);
-// normalize(ray varying / w) read at ndc.x - eye*P00/conv (P00 from projBinding's member): the right eye's view
-// direction in a pinned lighting pass.
-bool PatchViewRayFS(const uint32_t* code, size_t words, uint32_t stereoSet, uint32_t rayLocation, uint32_t uvLocation, uint32_t projBinding, uint32_t projMember,
+// normalize(ray varying / w) read at ndc.x - fsSep, in a shader binding a camera block at projBinding: the right eye's
+// view direction in a pinned lighting pass.
+bool PatchViewRayFS(const uint32_t* code, size_t words, uint32_t stereoSet, uint32_t rayLocation, uint32_t uvLocation, uint32_t projBinding,
                     std::vector<uint32_t>& out, unsigned* dirs);
 
 // --- A projection through a left-camera matrix is given the right camera's ---

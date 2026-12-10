@@ -2,7 +2,7 @@
 
 These are games that used NVIDIA 3D Vision "Automatic Mode" driver stereo injection, but which communicate with 3D Vision via in-game settings, built-in shader fixes, or config options. For our release, **they use wiz3D's Stereo-Injector**, not the native-stereo [3D Vision Direct](Native-3D-Vision-Direct) path — because the game's renderer is otherwise mono; the 3D Vision driver was the thing generating stereo, and we do the same shape of injection.
 
-0.4.0 wired the **NVAPI stereo bridge** on DX9 and DX11, so in-game sliders (separation / convergence / 3D depth) now move wiz3D's own stereo state. Any shader fixes the game shipped for 3D Vision usually still apply unchanged.
+0.4.0 wired the **NVAPI stereo bridge** on DX9 and DX11, so in-game sliders (separation / convergence / 3D depth) now move wiz3D's own stereo state. The bridge uses NVIDIA's units: a game's separation of 100% is 6.4% of the screen width in wiz3D (the default 5% reads as about 78%), and convergence is passed through as it is. Any shader fixes the game shipped for 3D Vision usually still apply unchanged.
 
 ## What this means in practice
 

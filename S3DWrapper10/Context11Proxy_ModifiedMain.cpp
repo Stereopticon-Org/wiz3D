@@ -12,7 +12,7 @@
 namespace wiz3d
 {
 
-void Context11Proxy::EndFrame()
+void Context11Proxy::EndFrame(const void* presenter)
 {
     FlushRightBatch(kFlushPresent);
     AccumulateFrameTiming();
@@ -64,7 +64,7 @@ void Context11Proxy::EndFrame()
     m_sharedUavByCS.clear();
     m_twinCopiesThisFrame = m_twinFailedThisFrame = m_twinCounterUnknownThisFrame = m_twinWriteOnlyThisFrame = 0;
     m_twinBytesThisFrame = 0;
-    s_scaledByCamera = s_lightOnlyKept = 0;
+    s_lightOnlyKept = 0;
     s_mat.ringInsertsThisFrame = s_mat.evictedHotThisFrame = 0;
     s_mat.invStaleThisFrame = s_mat.invStaleShapeThisFrame = 0;
     m_drawsThisFrame = m_dispatchesThisFrame = m_cmdListsThisFrame = 0;
@@ -88,6 +88,18 @@ void Context11Proxy::EndFrame()
     m_batchedDrawsThisFrame = m_unbatchedDrawsThisFrame = 0;
     for (unsigned& n : m_batchFlushes) n = 0;
     m_updReplayTex = m_updReplayBuf = m_updReplayCB = m_updReplayBufBinds = 0;
+    // The next frame's stereo state, after this frame's right eye (replayed or batched) has drawn with the last one.
+    stereo::BeginFrame();
+    // And whether that frame tracks and reduces the scene's depth; a profile feature taking the copy itself (HudSceneDepth)
+    // keeps its own copy point. Only the present of the chain reading the scene depth ends its frame.
+    const int gate = SceneDepthGate();
+    SceneDepth11* d = gate == SceneDepth11::kDelivering ? SceneDepthSource() : m_sceneDepth;
+    if (d && d->DrivenBy(presenter))
+    {
+        bool featureCopies = false;
+        for (auto& f : Features()) featureCopies = featureCopies || f->CopiesSceneDepth();
+        d->BeginFrame((SceneDepth11::Why)gate, featureCopies);
+    }
 }
 
 void Context11Proxy::ReplayFrameCommands(Eye eye)

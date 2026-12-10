@@ -234,6 +234,75 @@ static VKAPI_ATTR void VKAPI_CALL Hook_FreeMemory(VkDevice device, VkDeviceMemor
     d->FreeMemory(device, memory, pAllocator);
 }
 
+// The depth source (DepthSourceVK.cpp) samples the scene's depth through a depth-aspect view in the image's own format:
+// whether a depth attachment the game creates may be given SAMPLED usage for it. Not where the format or sample count
+// cannot be sampled, nor where the usage is a contract with another party or with memory the layer does not size:
+// external memory, swapchain memory, an alias of another image's memory (ALIAS), sparse or protected images. A transient
+// attachment cannot be sampled at all (lazily allocated memory may back it), and a format list that leaves out the
+// image's own format rules out the view. A separate stencil usage (VkImageStencilUsageCreateInfo) is left alone: it
+// already holds the depth-stencil attachment usage the reduction's layouts need, and the view reads depth only.
+static bool DepthSampledUsage(DeviceData* d, const VkImageCreateInfo& ci)
+{
+    if (!DepthSourceAllowed(d) || ci.imageType != VK_IMAGE_TYPE_2D || ci.tiling != VK_IMAGE_TILING_OPTIMAL ||
+        !(ci.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) ||
+        (ci.usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT)) ||
+        !(ci.samples & d->props.limits.sampledImageDepthSampleCounts))
+        return false;
+    if (ci.flags & (VK_IMAGE_CREATE_ALIAS_BIT | VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT |
+                    VK_IMAGE_CREATE_SPARSE_ALIASED_BIT | VK_IMAGE_CREATE_PROTECTED_BIT))
+        return false;
+    for (auto p = (const VkBaseInStructure*)ci.pNext; p; p = p->pNext)
+    {
+        if (p->sType == VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO ||
+            p->sType == VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO_NV ||
+            p->sType == VK_STRUCTURE_TYPE_IMAGE_SWAPCHAIN_CREATE_INFO_KHR)
+            return false;
+        if (p->sType == VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO)
+        {
+            const auto* fl = (const VkImageFormatListCreateInfo*)p;
+            bool own = fl->viewFormatCount == 0;
+            for (uint32_t i = 0; i < fl->viewFormatCount && !own; ++i) own = fl->pViewFormats[i] == ci.format;
+            if (!own) return false;
+        }
+    }
+    VkFormatProperties fp = {};
+    d->inst->GetPhysicalDeviceFormatProperties(d->physDev, ci.format, &fp);
+    return (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+}
+
+// The create info a game image is made with: frame generation's depth and motion copies are readable for the squeeze
+// at the present (TRANSFER_SRC), and a depth attachment the depth source may read is sampleable (DepthSampledUsage).
+// vkCreateImage (game image and sibling alike) and the create-info memory query take this one decision, so memory the
+// game sizes from its create info fits the image it binds. False, *out untouched, when the game's create info stands.
+static bool AdjustedImageCreateInfo(DeviceData* d, const VkImageCreateInfo& ci, VkImageCreateInfo* out, bool* fgInput)
+{
+    *fgInput = d->stereoEnabled && FgInputImage(ci);
+    const bool sampled = DepthSampledUsage(d, ci);
+    if (!*fgInput && !sampled) return false;
+    *out = ci;
+    if (*fgInput) out->usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (sampled) out->usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+    return true;
+}
+
+// VK_KHR_maintenance4 / Vulkan 1.3: the requirements of an image not yet created, for the create info it will be made
+// with.
+static VKAPI_ATTR void VKAPI_CALL Hook_GetDeviceImageMemoryRequirements(
+    VkDevice device, const VkDeviceImageMemoryRequirements* pInfo, VkMemoryRequirements2* pMemoryRequirements)
+{
+    DeviceData* d = FindDevice(device);
+    VkImageCreateInfo ci;
+    bool fgInput = false;
+    if (pInfo && pInfo->pCreateInfo && AdjustedImageCreateInfo(d, *pInfo->pCreateInfo, &ci, &fgInput))
+    {
+        VkDeviceImageMemoryRequirements info = *pInfo;
+        info.pCreateInfo = &ci;
+        d->GetDeviceImageMemoryRequirements(device, &info, pMemoryRequirements);
+        return;
+    }
+    d->GetDeviceImageMemoryRequirements(device, pInfo, pMemoryRequirements);
+}
+
 // Images
 static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateImage(
     VkDevice device, const VkImageCreateInfo* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkImage* pImage)
@@ -241,10 +310,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateImage(
     DeviceData* d = FindDevice(device);
     Breadcrumb("game CreateImage %ux%u fmt=%d usage=0x%x", pCreateInfo->extent.width, pCreateInfo->extent.height,
                (int)pCreateInfo->format, (unsigned)pCreateInfo->usage);
-    // Frame generation's depth and motion copies: doubled, and readable for the squeeze at the present.
-    const bool fgInput = d->stereoEnabled && FgInputImage(*pCreateInfo);
-    VkImageCreateInfo fgCi;
-    if (fgInput) { fgCi = *pCreateInfo; fgCi.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT; pCreateInfo = &fgCi; }
+    // Frame generation's depth and motion copies are doubled (below); the usage both images are made with is
+    // AdjustedImageCreateInfo's.
+    VkImageCreateInfo adjusted;
+    bool fgInput = false;
+    if (AdjustedImageCreateInfo(d, *pCreateInfo, &adjusted, &fgInput)) pCreateInfo = &adjusted;
     VkResult r = d->CreateImage(device, pCreateInfo, pAllocator, pImage);
     if (r != VK_SUCCESS) return r;
 
@@ -378,6 +448,8 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroyImage(VkDevice device, VkImage ima
         d->retiredImages.push_back({ sib, sibMem, d->frames });
     }
     else if (sibMem) d->FreeMemory(device, sibMem, pAllocator);
+    DepthSourceForgetImage(d, image);
+    StereoForgetImage(d, image);
     d->DestroyImage(device, image, pAllocator);
 }
 
@@ -823,6 +895,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateRenderPass(VkDevice device, con
     if (r != VK_SUCCESS) return r;
     std::lock_guard<std::shared_mutex> g(d->lock);
     d->renderPassAtts[*pRenderPass].assign(pCreateInfo->pAttachments, pCreateInfo->pAttachments + pCreateInfo->attachmentCount);
+    d->separateStencilPasses.erase(*pRenderPass);
     return r;
 }
 
@@ -833,13 +906,20 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateRenderPass2(VkDevice device, co
     const VkResult r = d->CreateRenderPass2(device, pCreateInfo, pAllocator, pRenderPass);
     if (r != VK_SUCCESS) return r;
     std::vector<VkAttachmentDescription> att(pCreateInfo->attachmentCount);
+    bool separateStencil = false;
     for (uint32_t i = 0; i < pCreateInfo->attachmentCount; ++i)
     {
         const VkAttachmentDescription2& a = pCreateInfo->pAttachments[i];
         att[i] = { a.flags, a.format, a.samples, a.loadOp, a.storeOp, a.stencilLoadOp, a.stencilStoreOp, a.initialLayout, a.finalLayout };
+        for (auto p = (const VkBaseInStructure*)a.pNext; p; p = p->pNext)
+            if (p->sType == VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_STENCIL_LAYOUT &&
+                ((const VkAttachmentDescriptionStencilLayout*)p)->stencilFinalLayout != a.finalLayout)
+                separateStencil = true;
     }
     std::lock_guard<std::shared_mutex> g(d->lock);
     d->renderPassAtts[*pRenderPass] = att;
+    if (separateStencil) d->separateStencilPasses.insert(*pRenderPass);
+    else d->separateStencilPasses.erase(*pRenderPass);
     return r;
 }
 
@@ -849,6 +929,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroyRenderPass(VkDevice device, VkRend
     {
         std::lock_guard<std::shared_mutex> g(d->lock);
         d->renderPassAtts.erase(pass);
+        d->separateStencilPasses.erase(pass);
     }
     d->DestroyRenderPass(device, pass, pAllocator);
 }
@@ -913,7 +994,7 @@ bool RegisterSwapchainImages(DeviceData* d, VkSwapchainKHR sc)
 
 const HookEntry g_resourceHooks[] = {
     WIZ3D_HOOK(AllocateMemory), WIZ3D_HOOK(FreeMemory),
-    WIZ3D_HOOK(CreateImage), WIZ3D_HOOK(DestroyImage),
+    WIZ3D_HOOK(CreateImage), WIZ3D_HOOK(DestroyImage), WIZ3D_HOOK(GetDeviceImageMemoryRequirements),
     WIZ3D_HOOK(BindImageMemory), WIZ3D_HOOK(BindImageMemory2),
     WIZ3D_HOOK(CreateImageView), WIZ3D_HOOK(DestroyImageView),
     WIZ3D_HOOK(CreateFramebuffer), WIZ3D_HOOK(DestroyFramebuffer),

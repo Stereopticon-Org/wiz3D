@@ -82,9 +82,9 @@ public:
         const std::vector<int>* off = nullptr;
         for (const auto& f : shader->featureOffsets) if (f.first == kKey) off = &f.second;
         if (!off) return false;
-        const float eyeShift = wiz3D_GetEffectiveEyeShift() * ctx.EyeShiftSign();
+        const float eyeShift = ctx.DrawEyeSep(false);
         if (eyeShift == 0.f) return false;
-        const float d = eyeShift * stereo::Convergence();
+        const float conv = ctx.DrawConvergence(ctx.EditAtDispatch());
         auto at = [&](int i, size_t n) -> float*
         {
             const int o = (*off)[i];
@@ -94,12 +94,14 @@ public:
         if (cbuffer == m_buffer)
         {
             // Row-major: InvView row 0 is the right axis and row 3 the position; the moved copy starts from the game's bytes,
-            // so a camera's view-projection takes the core's shift here (x column += b * w column, x translation -= p00*d).
+            // so a camera's view-projection takes the core's shift here (x column += b * w column, x translation -= b*c),
+            // and the position moves d = e*c/p00 along the right axis, p00 this view-projection's (else the scene's).
             float* iv = at(kInvView, 64);
             if (!iv) return false;
             const float rn = Length3(iv);
             if (!(rn > 0.9f && rn < 1.1f)) { ++m_notCamera; return false; }
             const float R[3] = { iv[0] / rn, iv[1] / rn, iv[2] / rn };
+            float camP00 = 0.f;
             if (float* vp = at(kViewProj, 64))
             {
                 const float x[3] = { vp[0], vp[4], vp[8] }, y[3] = { vp[1], vp[5], vp[9] }, w[3] = { vp[3], vp[7], vp[11] };
@@ -108,13 +110,16 @@ public:
                 const float along = p00 > 0.f ? (x[0] * R[0] + x[1] * R[1] + x[2] * R[2]) / (p00 * wn) : 0.f;
                 if (p00 > 0.05f && p00 < 20.f && fabsf(along - 1.f) < 0.02f && AtAspect(ctx, p00, p11))
                 {
-                    const float b = eyeShift * p00;
-                    for (int r = 0; r < 4; ++r) vp[r * 4] += b * vp[r * 4 + 3];
-                    vp[12] -= p00 * d;
+                    for (int r = 0; r < 4; ++r) vp[r * 4] += eyeShift * vp[r * 4 + 3];
+                    vp[12] -= eyeShift * conv;
+                    camP00 = p00;
                     ++m_shifted;
                 }
                 else ++m_unshifted;
             }
+            if (!(camP00 > 0.f)) camP00 = stereo::SceneP00();
+            if (!(camP00 > 0.f)) { ctx.RetryEdit(); return false; }
+            const float d = stereo::CameraOffset(eyeShift, conv, camP00);
             for (int k = 0; k < 3; ++k) iv[12 + k] += d * R[k];
             ++m_moved;
             return true;
@@ -131,7 +136,7 @@ public:
             ++m_raysOdd;
             return false;
         }
-        const float b = eyeShift / n0;
+        const float b = eyeShift;
         for (int i = 0; i < 3; ++i) r[i][2] -= b * r[i][0];
         ++m_raysMoved;
         return true;

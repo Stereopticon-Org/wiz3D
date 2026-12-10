@@ -220,6 +220,9 @@ HRESULT CBaseStereoRenderer::DoPresent( CBaseSwapChain* pSwapChain, HWND hDestWi
 		}
 	}
 
+	// Depth assist: the scene pass still open, and this frame's depth grid, before anything below changes the device.
+	FinishDepthFrame(pSwapChain);
+
 	HRESULT hResult = S_OK;
 	hrPresent = S_OK;
 
@@ -264,8 +267,8 @@ HRESULT CBaseStereoRenderer::DoPresent( CBaseSwapChain* pSwapChain, HWND hDestWi
 	float fFrameTimeDelta = float(pSwapChain->m_nFrameTimeDelta.QuadPart) / float(m_nFreq.QuadPart);
 
 	//--- optimization ---
-	//--- do not check m_AutoFocus.IsInitializedSuccessfully() because enough ---
-	//--- checking of m_AutoFocus.IsCurrentShiftValid() flag in this case     ---
+	//--- do not check pSwapChain->m_ShiftFinder.IsInitializedSuccessfully() because enough ---
+	//--- checking of pSwapChain->m_ShiftFinder.IsCurrentShiftValid() flag in this case     ---
 	//--- we can use valid shift value regardless input changing ---
 	if(m_Input.StereoActive && pSwapChain->m_ShiftFinder.IsCalculationComplete() && pSwapChain->m_ShiftFinder.IsCurrentShiftValid())
 	{
@@ -273,6 +276,8 @@ HRESULT CBaseStereoRenderer::DoPresent( CBaseSwapChain* pSwapChain, HWND hDestWi
 		if(m_Input.LaserSightEnable)
 			pSwapChain->m_LaserSightData.SetShift(pSwapChain->m_ShiftFinder.GetCurrentShift(), gInfo.SeparationMode);
 	}
+
+	UpdateDepthAssist(pSwapChain);
 
 	gKbdHook.m_Access.Enter(); // one thread is beginning
 #ifndef DISABLE_WIZARD
@@ -282,6 +287,7 @@ HRESULT CBaseStereoRenderer::DoPresent( CBaseSwapChain* pSwapChain, HWND hDestWi
 	}
 #endif
 	DataInput updatedInput = gInfo.Input;
+	const wiz3d::stereo::StereoFrame updatedFrame = wiz3d::stereo::Snapshot((wiz3d::stereo::EyeMode)gInfo.SeparationMode);
 	gKbdHook.m_Access.Leave(); 
 
 	if (m_Input.IsChanged( updatedInput ))
@@ -299,14 +305,6 @@ HRESULT CBaseStereoRenderer::DoPresent( CBaseSwapChain* pSwapChain, HWND hDestWi
 		//--- checking of pSwapChain->m_ShiftFinder.IsCurrentShiftValid() flag in this case     ---
 		if(m_Input.StereoActive && pSwapChain->m_ShiftFinder.IsCalculationComplete() && pSwapChain->m_ShiftFinder.IsCurrentShiftValid())
 		{
-			if(m_Input.GetActivePreset()->AutoFocusEnable)
-			{
-				gKbdHook.m_Access.Enter(); // one thread is beginning
-				m_AutoFocus.UpdateZPS(&pSwapChain->m_ShiftFinder, gInfo.Input.GetActivePreset());
-				updatedInput = gInfo.Input;
-				gKbdHook.m_Access.Leave(); 
-			}
-
 			//--- we can use m_ShiftFinder data here ---
 			if(m_Input.LaserSightEnable)
 				pSwapChain->m_LaserSightData.SetShift(pSwapChain->m_ShiftFinder.GetCurrentShift(), gInfo.SeparationMode);
@@ -414,8 +412,14 @@ HRESULT CBaseStereoRenderer::DoPresent( CBaseSwapChain* pSwapChain, HWND hDestWi
 	bool bUpdateProjectionMatrix = false;
 	if (updatedInput.StereoActive && (!m_Input.StereoActive || m_Input.IsStereoParamChanged( updatedInput )))
 		bUpdateProjectionMatrix = true;
+	// The depth-assist convergence moves with no input change.
+	if (updatedInput.StereoActive &&
+		(updatedFrame.convergence != m_StereoFrame.convergence ||
+		updatedFrame.eyeSepLeft != m_StereoFrame.eyeSepLeft || updatedFrame.eyeSepRight != m_StereoFrame.eyeSepRight))
+		bUpdateProjectionMatrix = true;
 
 	m_Input = updatedInput;
+	m_StereoFrame = updatedFrame;
 	gInfo.ShowFPS = m_Input.ShowFPS;
 
 	// should be after updating input data
@@ -970,6 +974,8 @@ void CBaseStereoRenderer::AfterDrawCall()
 		const float* pMatrix = &m_VertexShaderRegister[250 * 4 + 0];
 		hResult = m_Direct3DDevice.SetVertexShaderConstantF(250, pMatrix, 5);
 	}
+	if (m_DepthReadback.armed && m_DepthReadback.boundIsCandidate)
+		CountDepthPassDraw();
 	if (gInfo.ExtractDepthBuffer &&
 		m_DepthStencil.m_pMainSurf == GetBaseSC()->m_pMainDepthStencilSurface)
 		GetBaseSC()->m_DrawCountAfterClearDepthBuffer++;
@@ -1146,8 +1152,6 @@ void CBaseStereoRenderer::CheckRenderInStereoPSPipeline()
 			m_CurrentPSMultiplier = m_Input.Multiplier;
 	}
 #endif
-
-	m_CurrentPSMultiplier *= gInfo.SeparationScale;
 }
 
 // 0.4.3 <When TextureCRC="0x..."/> sub-filter on DX9. See header. Pointer-hash
@@ -1285,21 +1289,29 @@ void CBaseStereoRenderer::CheckMeshMultiplier()
 	{
 		DEBUG_TRACE3(_T("\tConvergence shift == %f\n"), m_CurrentConvergenceShift);
 		if (m_CurrentConvergenceShift == CUSTOMIZATION_NUMBER)
-			m_CurrentConvergenceShift = m_Input.ConvergenceShift;
+			m_CurrentConvergenceShift = 0.0f;	// no hotkey tunes a convergence shift
 	}
 #endif
 
-	// 0.4.3: Add global user-driven convergence shift (Alt+Numpad +/-) on
-	// top of whatever the per-shader profile or weapon/mesh entries set.
-	// Default is 0.0f so users who don't press the hotkey see no behaviour
-	// change. Also wiring the hotkey into actual rendering (pre-0.4.3 the
-	// field itself was FINAL_RELEASE-gated so this value never existed
-	// in shipped builds).
-	m_CurrentConvergenceShift += m_Input.ConvergenceShift;
-
 	if (m_Pipeline == Shader && m_bInverseZ)
 		m_CurrentMeshMultiplier *= -1.0f;
-	m_CurrentMeshMultiplier *= gInfo.SeparationScale;
+}
+
+// A per-shader convergence shift puts that shader's zero-parallax plane at 1 / (1/C + shift), C being the convergence
+// the stereo terms were built with, and leaves its separation alone. A shift that takes 1/C + shift to zero or past it
+// puts the plane as far out as a convergence goes (MAX_CONVERGENCE, with C's sign). A zero C is left as it is.
+float CBaseStereoRenderer::GetShaderConvergenceDelta() const
+{
+	const float C = m_StereoConvergence;
+	if (m_CurrentConvergenceShift == 0.0f || C == 0.0f)
+		return 0.0f;
+	const float inverse = 1.0f / C + m_CurrentConvergenceShift;
+	float shifted;
+	if (inverse * C > 0.0f && fabs(inverse) * MAX_CONVERGENCE > 1.0f)
+		shifted = 1.0f / inverse;
+	else
+		shifted = C < 0.0f ? -MAX_CONVERGENCE : MAX_CONVERGENCE;
+	return shifted - C;
 }
 
 bool CBaseStereoRenderer::NeedCalculateMeshCRC(DWORD Size, ResourcesCRCMultiplierMapBySize::const_iterator &iter) 
@@ -1426,21 +1438,24 @@ void CBaseStereoRenderer::SetMonoViewStage()
 	}
 }
 
-void CBaseStereoRenderer::CheckViewportZRange()
-{
-	if (m_Input.StereoActive && !gInfo.UseSimpleStereoProjectionMethod && 
-		(/*m_OldMinZ != m_ViewPort.MinZ ||*/ m_OldMaxZ !=  m_ViewPort.MaxZ))
-	{
-		DEBUG_TRACE3(_T("MinZ or MaxZ changed: update stereo matrices\n"));
-		UpdateProjectionMatrix();
-	}
-}
-
 bool AlmostEqual(float A, float B, float maxError)
 {
 	if (fabs(A - B) <= maxError)
 		return true;
 	return false;
+}
+
+// Dx9AB at convergence C, and B's slope in C (B is e * C times a constant). A projection with no x scale gets no terms.
+static void StereoTerms(float e, float C, const D3DXMATRIX& proj, float& A, float& B, float& dBdC)
+{
+	if (proj._11 == 0.0f)
+	{
+		A = B = dBdC = 0.0f;
+		return;
+	}
+	wiz3d::stereo::Dx9AB(e, C, proj._11, proj._34, A, B);
+	float unitA;
+	wiz3d::stereo::Dx9AB(e, 1.0f, proj._11, proj._34, unitA, dBdC);
 }
 
 void CBaseStereoRenderer::UpdateProjectionMatrix(bool bOnlyFP/* = false*/) 
@@ -1483,34 +1498,23 @@ void CBaseStereoRenderer::UpdateProjectionMatrix(bool bOnlyFP/* = false*/)
 
 	//--- Calculate left, right matrices ---
 	// fixed pipeline
-	float cameraShift = m_Input.GetActivePreset()->StereoBase * 0.5f;
-	float One_div_ZPS = m_Input.GetActivePreset()->One_div_ZPS;
-	bool bRightHandedFP = false;
 	if (m_bPerspectiveMatrix)
 	{
 		DEBUG_TRACE3(_T("Stereo projection matrix\n"));
 		m_FixedZNear = - m_ProjectionMatrix._43 / m_ProjectionMatrix._33;		// WoW: 0.2f
 		m_FixedZFar = - m_ProjectionMatrix._43 / (m_ProjectionMatrix._33 - 1);	// WoW: 1280.0f
 		DEBUG_TRACE3(_T("\tZn %f, Zf %f\n"), m_FixedZNear, m_FixedZFar); 
-
-		//  support right handed coordinate system
-		if(m_FixedZNear < 0)
-		{
-			DEBUG_TRACE3(_T("\tRight handed coordinate system\n")); 
-			bRightHandedFP = true;
-		}
-
-		//--- some games use wrong negative aspect ratio, fix it --- 
-		if (m_ProjectionMatrix._11 < 0)
-		{
-			DEBUG_TRACE3(_T("\tNegative aspect ratio\n")); 
-			cameraShift = -cameraShift;
-		}
 	}
 	else
 	{
 		DEBUG_TRACE3(_T("Non stereo projection matrix\n"));
 	}
+	// Depth assist: fixed-function draws store depth through the game's projection.
+	DepthReadback9::Projection& fixedDepth = m_DepthReadback.fixed;
+	fixedDepth.synthetic = false;
+	fixedDepth.syntheticQ = 0.0f;
+	fixedDepth.haveRow = m_bPerspectiveMatrix &&
+		wiz3d::stereo::dx9::GameDepthRow((const float*)m_ProjectionMatrix, fixedDepth.m22, fixedDepth.m23);
 
 	if (bOnlyFP && !m_bPerspectiveMatrix)
 	{
@@ -1523,6 +1527,7 @@ void CBaseStereoRenderer::UpdateProjectionMatrix(bool bOnlyFP/* = false*/)
 	D3DXMATRIX DriverInvProjection;
 
 	bool bPerspectiveMatrix = m_bPerspectiveMatrix != 0;
+	bool bSyntheticDriverProjection = false;
 	if (!gInfo.AlwaysUseDefaultProjectionMatrixForVS && !bPerspectiveMatrix && m_bPerspectiveVSMatrix)
 	{
 		DEBUG_TRACE3(_T("Use old FP Projection matrix for VS\n"));
@@ -1530,26 +1535,6 @@ void CBaseStereoRenderer::UpdateProjectionMatrix(bool bOnlyFP/* = false*/)
 		D3DXMatrixInverse(&DriverInvProjection, NULL, &DriverProjMatrix);
 		DEBUG_TRACE3(_T("Inverse Projection matrix:\n")); 
 		TraceMatrix(&DriverInvProjection);
-
-		DEBUG_TRACE3(_T("Stereo VS projection matrix\n"));
-		// TODO: Remove code duplication
-		float Zn = - DriverProjMatrix._43 / DriverProjMatrix._33;		// WoW: 0.2f
-		float Zf = - DriverProjMatrix._43 / (DriverProjMatrix._33 - 1);	// WoW: 1280.0f
-		DEBUG_TRACE3(_T("\tZn %f, Zf %f\n"), Zn, Zf); 
-
-		//  support right handed coordinate system
-		if(Zn < 0)
-		{
-			DEBUG_TRACE3(_T("\tRight handed coordinate system\n")); 
-			One_div_ZPS *= -1;
-		}
-
-		//--- some games use wrong negative aspect ratio, fix it --- 
-		if (DriverProjMatrix._11 < 0)
-		{
-			DEBUG_TRACE3(_T("\tNegative aspect ratio\n")); 
-			cameraShift = -cameraShift;
-		}
 	}
 	else
 	{
@@ -1564,7 +1549,8 @@ void CBaseStereoRenderer::UpdateProjectionMatrix(bool bOnlyFP/* = false*/)
 				0.0f,					0.0f,	m33,					1.0f,
 				0.0f,					0.0f,	-DEFAULT_ZNEAR * m33,	0.0f
 				);
-			DEBUG_TRACE3(_T("Our Projection matrix:\n")); 
+			bSyntheticDriverProjection = true;
+			DEBUG_TRACE3(_T("Our Projection matrix:\n"));
 			TraceMatrix(&DriverProjMatrix);
 			//D3DXMatrixPerspectiveFovLH(&m_ProjectionMatrix, DEFAULT_FOV, aspectRatio,
 			//	DEFAULT_ZNEAR, DEFAULT_ZFAR );
@@ -1579,163 +1565,73 @@ void CBaseStereoRenderer::UpdateProjectionMatrix(bool bOnlyFP/* = false*/)
 			m_VSProjectionMatrix = m_ProjectionMatrix;
 			DriverProjMatrix = m_VSProjectionMatrix;
 			DriverInvProjection = fixedInvProjection;
-			if (bRightHandedFP)
-			{
-				One_div_ZPS *= -1;
-				bRightHandedFP = false;
-			}
 		}
 	}
+	// Depth assist: vertex-shader draws store depth through the game's own projection whatever the driver projection,
+	// but the depth map that matches their shift (and the unit of the convergence) depends on which one this is.
+	DepthReadback9::Projection& vsDepth = m_DepthReadback.vs;
+	vsDepth.synthetic = bSyntheticDriverProjection;
+	vsDepth.syntheticQ = bSyntheticDriverProjection ? DriverProjMatrix._33 : 0.0f;
+	vsDepth.haveRow = !bSyntheticDriverProjection &&
+		wiz3d::stereo::dx9::GameDepthRow((const float*)DriverProjMatrix, vsDepth.m22, vsDepth.m23);
 
-	float A, B;
-	float scale;
-	if (!gInfo.UseSimpleStereoProjectionMethod)
+	//--- stereo matrices ---
+	// Per-eye clip separation e and convergence C from this frame's controls. Every path below shifts x_clip by
+	// e * (w - C): Dx9AB takes the projection's x scale and w sign, so a mirrored or right-handed projection needs
+	// nothing more. With the synthetic driver projection, C counts the game's near plane (see Shared\StereoControls.h).
+	m_StereoConvergence = m_StereoFrame.convergence;
+	DEBUG_TRACE3(_T("Separation %f, eye separations %f %f, convergence %f\n"), m_StereoFrame.separation,
+		m_StereoFrame.eyeSepLeft, m_StereoFrame.eyeSepRight, m_StereoConvergence);
+	const VIEWINDEX views[2] = { VIEWINDEX_LEFT, VIEWINDEX_RIGHT };
+	const float eyeSeparation[2] = { m_StereoFrame.eyeSepLeft, m_StereoFrame.eyeSepRight };
+	for (int i = 0; i < 2; i++)
 	{
-		m_OldMinZ = m_ViewPort.MinZ;
-		m_OldMaxZ = m_ViewPort.MaxZ;
-		DEBUG_TRACE3(_T("MinZ %f, MaxZ %f:\n"), m_ViewPort.MinZ, m_ViewPort.MaxZ); 
-		if (m_OldMinZ != 0.0f)
-		{
-			DEBUG_TRACE3(_T("Warning: MinZ != 0.0\n")); 
-		}
-		if (abs(m_OldMinZ - m_OldMaxZ) < 0.01f)
-		{
-			DEBUG_TRACE3(_T("Warning: MinZ(%f) == MaxZ\n"), m_OldMinZ); 
-		}
-		/*float scale = m_OldMaxZ - m_OldMinZ;
-		scale = scale > 0.0001f ? scale : 1.0f;
-		One_div_ZPS = 1 / (1/One_div_ZPS - m_OldMinZ);
-		One_div_ZPS *= scale;*/
-		scale = m_OldMaxZ /*- m_OldMinZ*/;
-		scale = scale > 0.01f ? (1.0f / scale) : 1.0f;
+		MONO_CAMERA &camera = m_StereoCamera.GetCamera(views[i]);
+		camera.Separation = eyeSeparation[i];
+		StereoTerms(camera.Separation, m_StereoConvergence, DriverProjMatrix, camera.A, camera.B, camera.dBdC);
+		CalculateMatrix(views[i], &DriverProjMatrix, &DriverInvProjection);
+		if (bPerspectiveMatrix)
+			CalculateFPMatrix(views[i], &m_ProjectionMatrix);
 	}
-	else
-	{
-		scale = 1.0f;
-	}
-
-	//--- stereo matrix ---
-	D3DXMATRIX stereoProjMatrix;
-	stereoProjMatrix._11 = DriverProjMatrix._11;
-	stereoProjMatrix._12 = DriverProjMatrix._12;
-	stereoProjMatrix._13 = DriverProjMatrix._13;
-	stereoProjMatrix._14 = DriverProjMatrix._14;
-	stereoProjMatrix._21 = DriverProjMatrix._21;
-	stereoProjMatrix._22 = DriverProjMatrix._22;
-	stereoProjMatrix._23 = DriverProjMatrix._23;
-	stereoProjMatrix._24 = DriverProjMatrix._24;
-
-	// left
-	switch(gInfo.SeparationMode)
-	{
-	case 0:
-		A   = -cameraShift * One_div_ZPS;
-		B   =  cameraShift * scale;
-		break;
-	case 1:
-		A   =  0;
-		B   =  0;
-		break;
-	default:
-		A   = -2 * cameraShift * One_div_ZPS;
-		B   =  2 * cameraShift * scale;
-		break;
-	}
-	MONO_CAMERA &cameraLeft = m_StereoCamera.GetCamera(VIEWINDEX_LEFT);
-	cameraLeft.A = A;
-	cameraLeft.B = B;
-
-	stereoProjMatrix._31 = DriverProjMatrix._31 + A * DriverProjMatrix._11;
-	stereoProjMatrix._32 = DriverProjMatrix._32 + A * DriverProjMatrix._12;
-	stereoProjMatrix._33 = DriverProjMatrix._33 + A * DriverProjMatrix._13;
-	stereoProjMatrix._34 = DriverProjMatrix._34 + A * DriverProjMatrix._14;
-	stereoProjMatrix._41 = DriverProjMatrix._41 + B * DriverProjMatrix._11;
-	stereoProjMatrix._42 = DriverProjMatrix._42 + B * DriverProjMatrix._12;
-	stereoProjMatrix._43 = DriverProjMatrix._43 + B * DriverProjMatrix._13;
-	stereoProjMatrix._44 = DriverProjMatrix._44 + B * DriverProjMatrix._14;
-	DEBUG_TRACE3(_T("%s stereo projection matrix:\n"), GetViewString(VIEWINDEX_LEFT));
-	TraceMatrix(&stereoProjMatrix);
-
-	CalculateMatrix(VIEWINDEX_LEFT, &stereoProjMatrix, &DriverInvProjection);
-	if (bPerspectiveMatrix)
-		CalculateFPMatrix(VIEWINDEX_LEFT, &m_ProjectionMatrix, bRightHandedFP);
-
-	// right
-	switch(gInfo.SeparationMode)
-	{
-	case 0:
-		A  = -A;
-		B  = -B;
-		break;
-	case 1:
-		A  =  2 * cameraShift * One_div_ZPS;
-		B  = -2 * cameraShift * scale;
-		break;
-	default:
-		A  =  0;
-		B  =  0;
-		break;
-	}
-	MONO_CAMERA &cameraRight = m_StereoCamera.GetCamera(VIEWINDEX_RIGHT);
-	cameraRight.A = A;
-	cameraRight.B = B;
-
-	stereoProjMatrix._31 = DriverProjMatrix._31 + A * DriverProjMatrix._11;
-	stereoProjMatrix._32 = DriverProjMatrix._32 + A * DriverProjMatrix._12;
-	stereoProjMatrix._33 = DriverProjMatrix._33 + A * DriverProjMatrix._13;
-	stereoProjMatrix._34 = DriverProjMatrix._34 + A * DriverProjMatrix._14;
-	stereoProjMatrix._41 = DriverProjMatrix._41 + B * DriverProjMatrix._11;
-	stereoProjMatrix._42 = DriverProjMatrix._42 + B * DriverProjMatrix._12;
-	stereoProjMatrix._43 = DriverProjMatrix._43 + B * DriverProjMatrix._13;
-	stereoProjMatrix._44 = DriverProjMatrix._44 + B * DriverProjMatrix._14;
-	DEBUG_TRACE3(_T("%s stereo projection matrix:\n"), GetViewString(VIEWINDEX_RIGHT));
-	TraceMatrix(&stereoProjMatrix);
-
-	CalculateMatrix(VIEWINDEX_RIGHT, &stereoProjMatrix, &DriverInvProjection);
-	if (bPerspectiveMatrix)
-		CalculateFPMatrix(VIEWINDEX_RIGHT, &m_ProjectionMatrix, bRightHandedFP);
 
 	DEBUG_TRACE3(_T("End of UpdateProjectionMatrix\n\n"));
 }
 
-void CBaseStereoRenderer::CalculateMatrix( VIEWINDEX viewIndex, const D3DXMATRIX* pStereoProjMatrix, const D3DXMATRIX* pInvProjection )
+void CBaseStereoRenderer::CalculateMatrix( VIEWINDEX viewIndex, const D3DXMATRIX* pDriverProjMatrix, const D3DXMATRIX* pInvProjection )
 {
 	MONO_CAMERA &camera = m_StereoCamera.GetCamera(viewIndex);
+
+	D3DXMATRIX stereoProjMatrix = *pDriverProjMatrix;
+	AddStereoTerms(stereoProjMatrix, camera.A, camera.B);
+	DEBUG_TRACE3(_T("%s stereo projection matrix:\n"), GetViewString(viewIndex));
+	TraceMatrix(&stereoProjMatrix);
 
 	// for shader skew matrix
-	D3DXMatrixMultiply(&camera.TransformBeforeViewport, pInvProjection, pStereoProjMatrix);
+	D3DXMatrixMultiply(&camera.TransformBeforeViewport, pInvProjection, &stereoProjMatrix);
 	DEBUG_TRACE3(_T("%s VS TransformBeforeViewport matrix:\n"), GetViewString(viewIndex));
 	TraceMatrix(&camera.TransformBeforeViewport);
+
+	// The same product for the B term of a unit convergence alone: the slope of _31 and _41 in C.
+	D3DXMATRIX convergenceTerm;
+	ZeroMemory(&convergenceTerm, sizeof(D3DXMATRIX));
+	convergenceTerm._41 = camera.dBdC * pDriverProjMatrix->_11;
+	convergenceTerm._42 = camera.dBdC * pDriverProjMatrix->_12;
+	convergenceTerm._43 = camera.dBdC * pDriverProjMatrix->_13;
+	convergenceTerm._44 = camera.dBdC * pDriverProjMatrix->_14;
+	D3DXMATRIX convergenceSlope;
+	D3DXMatrixMultiply(&convergenceSlope, pInvProjection, &convergenceTerm);
+	camera.TransformBeforeViewport_dC31 = convergenceSlope._31;
+	camera.TransformBeforeViewport_dC41 = convergenceSlope._41;
 }
 
-void CBaseStereoRenderer::CalculateFPMatrix( VIEWINDEX viewIndex, const D3DXMATRIX* pProjMatrix, bool bRightHanded )
+void CBaseStereoRenderer::CalculateFPMatrix( VIEWINDEX viewIndex, const D3DXMATRIX* pProjMatrix )
 {
 	MONO_CAMERA &camera = m_StereoCamera.GetCamera(viewIndex);
+	// The game's own terms, whichever projection the shaders were given: _31 += e * _34, _41 -= e * C.
+	StereoTerms(camera.Separation, m_StereoConvergence, *pProjMatrix, camera.FPA, camera.FPB, camera.FPdBdC);
 	D3DXMATRIX &projMatrix = camera.ProjectionMatrix;
 	projMatrix = *pProjMatrix;
-#if 1 // Multiply S * P
-	float A = camera.A;
-	float B = camera.B;
-	if (bRightHanded)
-		A *= -1;
-	projMatrix._31 += A * projMatrix._11;
-	projMatrix._32 += A * projMatrix._12;
-	projMatrix._33 += A * projMatrix._13;
-	projMatrix._34 += A * projMatrix._14;
-	projMatrix._41 += B * projMatrix._11;
-	projMatrix._42 += B * projMatrix._12;
-	projMatrix._43 += B * projMatrix._13;
-	projMatrix._44 += B * projMatrix._14;
-#else // Multiply P * DP^-1 * S * DP^-1
-	float m31 = camera.TransformBeforeViewport._31;
-	float m41 = camera.TransformBeforeViewport._41;
-	if (bRightHanded)
-		m31 *= -1;
-	projMatrix._11 += m31 * projMatrix._13 + m41 * projMatrix._14;
-	projMatrix._21 += m31 * projMatrix._23 + m41 * projMatrix._24;
-	projMatrix._31 += m31 * projMatrix._33 + m41 * projMatrix._34;
-	projMatrix._41 += m31 * projMatrix._43 + m41 * projMatrix._44;
-#endif
+	AddStereoTerms(projMatrix, camera.FPA, camera.FPB);
 	DEBUG_TRACE3(_T("%s FP projection matrix:\n"), GetViewString(viewIndex));
 	TraceMatrix(&projMatrix);
 }

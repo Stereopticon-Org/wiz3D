@@ -1,0 +1,92 @@
+// The depth-assist reduction (BaseStereoRenderer_DepthAssist.cpp, DepthGrid9.h): each output texel is the maximum of
+// 16 point-sampled taps whose coordinates arrive interpolated, two per TEXCOORD (xy and zw), so no instruction is
+// spent on addressing. The first pass reads the depth texture and maps stored depth d to inverse distance a + b * d
+// (the maximum of a + b * d is a + the maximum of b * d); the later passes take the maximum of what the pass before
+// wrote. Compiled by compile_shaders.bat into Shaders\depthGrid*.h.
+
+sampler s : register(s0);
+
+float4 depthGridMap  : register(c0);	// x = a, y = b
+float4 depthGridRawz : register(c1);	// RAWZ's decode weights for .a, .r, .g, each times b
+
+struct DEPTHGRID_IN
+{
+	float4 t0 : TEXCOORD0;
+	float4 t1 : TEXCOORD1;
+	float4 t2 : TEXCOORD2;
+	float4 t3 : TEXCOORD3;
+	float4 t4 : TEXCOORD4;
+	float4 t5 : TEXCOORD5;
+	float4 t6 : TEXCOORD6;
+	float4 t7 : TEXCOORD7;
+};
+
+#define DEPTHGRID_TAPS(TAP) \
+	float m = TAP(i.t0.xy); m = max(m, TAP(i.t0.zw)); \
+	m = max(m, TAP(i.t1.xy)); m = max(m, TAP(i.t1.zw)); \
+	m = max(m, TAP(i.t2.xy)); m = max(m, TAP(i.t2.zw)); \
+	m = max(m, TAP(i.t3.xy)); m = max(m, TAP(i.t3.zw)); \
+	m = max(m, TAP(i.t4.xy)); m = max(m, TAP(i.t4.zw)); \
+	m = max(m, TAP(i.t5.xy)); m = max(m, TAP(i.t5.zw)); \
+	m = max(m, TAP(i.t6.xy)); m = max(m, TAP(i.t6.zw)); \
+	m = max(m, TAP(i.t7.xy)); m = max(m, TAP(i.t7.zw));
+
+// INTZ, DF24 and DF16 return the depth in .r.
+#define TAP_MAPPED(uv)	(tex2D(s, uv).r * depthGridMap.y)
+// RAWZ returns the raw D24S8 bits; the weights are shaderSimpleRAWZ's (Shaders.psh).
+#define TAP_RAWZ(uv)	dot(tex2D(s, uv).arg, depthGridRawz.xyz)
+#define TAP_PLAIN(uv)	tex2D(s, uv).r
+
+float4 depthGridFirst(DEPTHGRID_IN i) : COLOR0
+{
+	DEPTHGRID_TAPS(TAP_MAPPED)
+	return m + depthGridMap.x;
+}
+
+// ps_2_a: one slot over ps_2_0's limit. RAWZ exists only on GeForce 6 and 7, which run ps_2_a.
+float4 depthGridFirstRAWZ(DEPTHGRID_IN i) : COLOR0
+{
+	DEPTHGRID_TAPS(TAP_RAWZ)
+	return m + depthGridMap.x;
+}
+
+float4 depthGridMax(DEPTHGRID_IN i) : COLOR0
+{
+	DEPTHGRID_TAPS(TAP_PLAIN)
+	return m;
+}
+
+// StretchRect between depth surfaces when one is a stand-in (CBaseStereoRenderer::StretchRectDepthSource): a quad over
+// the destination, bound as the depth-stencil with colour writes off and ZFUNC ALWAYS, writes the depth sampled from
+// the source stand-in (point sampled, texel for pixel) as oDepth. Stencil is not copied. DepthGrid9.h, RawzStoredDepth,
+// restates the RAWZ decode for TestsPack\Dx9StereoPathTest.
+
+struct DEPTHCOPY_OUT
+{
+	float4 colour : COLOR0;
+	float  depth  : DEPTH;
+};
+
+// INTZ, DF24 and DF16 return the stored depth in .r.
+DEPTHCOPY_OUT depthCopy(float2 uv : TEXCOORD0)
+{
+	DEPTHCOPY_OUT o;
+	o.colour = 0;
+	o.depth = tex2D(s, uv).r;
+	return o;
+}
+
+// RAWZ returns the D24S8 bits as bytes: a the high byte of the depth, r the middle, g the low. Each is recovered
+// exactly, and the 24-bit integer n becomes n / (2^24 - 1), the value a D24 buffer reads it as, to within half a float
+// step: n / 2^24 exactly, plus its 2^-24 part (1 / (2^24 - 1) = 2^-24 + 2^-48 + ...; a float constant 1 / (2^24 - 1)
+// would be a whole step off and store n - 1 for the upper half of the range).
+DEPTHCOPY_OUT depthCopyRAWZ(float2 uv : TEXCOORD0)
+{
+	DEPTHCOPY_OUT o;
+	o.colour = 0;
+	float3 bytes = floor(tex2D(s, uv).arg * 255 + 0.5);
+	precise float d = dot(bytes, float3(65536.0 / 16777216.0, 256.0 / 16777216.0, 1.0 / 16777216.0));
+	precise float lowPart = d * (1.0 / 16777216.0);
+	o.depth = d + lowPart;
+	return o;
+}

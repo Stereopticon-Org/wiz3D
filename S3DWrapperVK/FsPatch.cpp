@@ -1461,8 +1461,9 @@ bool PatchClipVaryingLeftFS(const uint32_t* code, size_t words, uint32_t stereoS
 }
 
 // A pinned lighting pass's view direction normalize(ray varying / w), the left camera's ray, is taken at ndc.x - s
-// (s = eye*P00/conv from its camera block): ray - ddx(ray) * s / (2 * ddx(uv.x)); the position product keeps its ray.
-bool PatchViewRayFS(const uint32_t* code, size_t words, uint32_t stereoSet, uint32_t rayLocation, uint32_t uvLocation, uint32_t projBinding, uint32_t projMember,
+// (s = fsSep, the far-field shift a direction takes): ray - ddx(ray) * s / (2 * ddx(uv.x)); the position product keeps
+// its ray. Only shaders binding a camera block at projBinding are patched.
+bool PatchViewRayFS(const uint32_t* code, size_t words, uint32_t stereoSet, uint32_t rayLocation, uint32_t uvLocation, uint32_t projBinding,
                     std::vector<uint32_t>& out, unsigned* dirs)
 {
     if (dirs) *dirs = 0;
@@ -1514,12 +1515,8 @@ bool PatchViewRayFS(const uint32_t* code, size_t words, uint32_t stereoSet, uint
     uint32_t next = code[3];
     Emit deco, types;
     if (!tInt) { tInt = next++; types.Op(spv::Op::OpTypeInt, { tInt, 32, 1 }); }
-    const uint32_t cI0 = next++, cI1 = next++, cI3 = next++, cIM = next++, cEps = next++, tS = next++, tPtrS = next++, vStereo = next++;
-    types.Op(spv::Op::OpConstant, { tInt, cI0, 0 });
-    types.Op(spv::Op::OpConstant, { tInt, cI1, 1 });
-    types.Op(spv::Op::OpConstant, { tInt, cI3, 3 });
-    types.Op(spv::Op::OpConstant, { tInt, cIM, projMember });
-    types.Op(spv::Op::OpConstant, { tFloat, cEps, 0x322BCC77u });   // 1e-8: the floor under conv^2
+    const uint32_t cI4 = next++, tS = next++, tPtrS = next++, vStereo = next++;
+    types.Op(spv::Op::OpConstant, { tInt, cI4, 4 });
     DeclareStereo(types, deco, tFloat, tS, tPtrS, vStereo, tPtrUF, next, stereoSet);
 
     // The moved ray is built right after the ray itself (the entry block: derivatives need uniform control flow).
@@ -1548,8 +1545,8 @@ bool PatchViewRayFS(const uint32_t* code, size_t words, uint32_t stereoSet, uint
         auto rt = rayType.find(i[2]);
         if (rt == rayType.end()) continue;
         const uint32_t ray = i[2], t3 = i[1];
-        const uint32_t dRay = next++, U = next++, ux = next++, uw = next++, u = next++, du = next++, pE = next++, eye = next++, pC = next++, conv = next++, cm = next++,
-                       pP = next++, p00 = next++, ep = next++, s = next++, den = next++, kk = next++, off = next++, r2 = next++, c2 = next++, epc = next++;
+        const uint32_t dRay = next++, U = next++, ux = next++, uw = next++, u = next++, du = next++, pS = next++, s = next++,
+                       den = next++, kk = next++, off = next++, r2 = next++;
         Emit e;
         e.Op(spv::Op::OpDPdx, { t3, dRay, ray });
         e.Op(spv::Op::OpLoad, { rt->second, U, vUv });
@@ -1557,18 +1554,8 @@ bool PatchViewRayFS(const uint32_t* code, size_t words, uint32_t stereoSet, uint
         e.Op(spv::Op::OpCompositeExtract, { tFloat, uw, U, 3 });
         e.Op(spv::Op::OpFDiv, { tFloat, u, ux, uw });
         e.Op(spv::Op::OpDPdx, { tFloat, du, u });
-        e.Op(spv::Op::OpAccessChain, { tPtrUF, pE, vStereo, cI3 });
-        e.Op(spv::Op::OpLoad, { tFloat, eye, pE });
-        e.Op(spv::Op::OpAccessChain, { tPtrUF, pC, vStereo, cI1 });
-        e.Op(spv::Op::OpLoad, { tFloat, conv, pC });
-        // eye*P00/conv as eye*P00*conv / max(conv^2, 1e-8): conv keeps its sign, and 0 gives 0, not a NaN.
-        e.Op(spv::Op::OpFMul, { tFloat, c2, conv, conv });
-        e.Op(spv::Op::OpExtInst, { tFloat, cm, glsl, 40, c2, cEps });   // FMax
-        e.Op(spv::Op::OpAccessChain, { tPtrUF, pP, vProj, cIM, cI0, cI0 });
-        e.Op(spv::Op::OpLoad, { tFloat, p00, pP });
-        e.Op(spv::Op::OpFMul, { tFloat, ep, eye, p00 });
-        e.Op(spv::Op::OpFMul, { tFloat, epc, ep, conv });
-        e.Op(spv::Op::OpFDiv, { tFloat, s, epc, cm });
+        e.Op(spv::Op::OpAccessChain, { tPtrUF, pS, vStereo, cI4 });
+        e.Op(spv::Op::OpLoad, { tFloat, s, pS });
         e.Op(spv::Op::OpFAdd, { tFloat, den, du, du });
         e.Op(spv::Op::OpFDiv, { tFloat, kk, s, den });
         e.Op(spv::Op::OpVectorTimesScalar, { t3, off, dRay, kk });

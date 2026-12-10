@@ -87,6 +87,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroySwapchainKHR(VkDevice device, VkSw
             {
                 WeaveDestroySwapchain(d, it->second);
                 CompositeDestroy(d, it->second);
+                AutoFocusDestroySwapchain(it->second);   // keyed by this SwapchainInfo, which is erased below
                 for (VkImage img : it->second.images)
                 {
                     auto ii = d->images.find(img);
@@ -101,7 +102,6 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroySwapchainKHR(VkDevice device, VkSw
         d->DeviceWaitIdle(device);
         for (VkImage s : siblings) d->DestroyImage(device, s, nullptr);
         for (VkDeviceMemory m : mems) d->FreeMemory(device, m, nullptr);
-        AutoFocusDestroySwapchain((const void*)sc);
         gKbdHook.clear();
     }
     d->DestroySwapchainKHR(device, sc, pAllocator);
@@ -207,11 +207,13 @@ static VkImageMemoryBarrier ImageBarrier(VkImage img, VkImageLayout from, VkImag
 }
 
 // Lock held. A present the composite leaves as it is (frame generation's images, an image with no right eye) still
-// takes a screenshot's copy and the OSD while an element shows: one submit that reads the image and draws over it.
+// takes a screenshot's copy and the OSD while an element shows, and under frame generation the laser sight over both
+// squeezed eyes: one submit that reads the image and draws over it.
 static void PresentOsdOnly(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t family, uint32_t idx,
                            const VkPresentInfoKHR* info, std::vector<VkSemaphore>& outWait)
 {
-    if (idx >= sc.images.size() || !(OsdWanted(d) || ScreenshotArmed()) || !EnsureCompositeResources(d, sc, family)) return;
+    const bool sight = FgOn() && gInfo.Input.LaserSightEnable;
+    if (idx >= sc.images.size() || !(OsdWanted(d) || ScreenshotArmed() || sight) || !EnsureCompositeResources(d, sc, family)) return;
     d->WaitForFences(d->device, 1, &sc.fences[idx], VK_TRUE, UINT64_MAX);
     d->ResetFences(d->device, 1, &sc.fences[idx]);
     VkCommandBuffer cb = sc.cmds[idx];
@@ -224,6 +226,13 @@ static void PresentOsdOnly(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint
     ScreenshotCopy(d, cb, img, VK_NULL_HANDLE, sc.ci.imageFormat, sc.ci.imageExtent.width, sc.ci.imageExtent.height, FgOn());
     b = ImageBarrier(img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     d->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    // After the screenshot's copy, under the OSD.
+    if (sight)
+    {
+        VkRect2D region;
+        FgRegion(sc.ci.imageExtent.width, sc.ci.imageExtent.height, &region);
+        LaserSightDrawPair(d, sc, cb, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region, true);
+    }
     if (FamilyHasGraphics(d, family))
         OsdDraw(d, cb, img, sc.ci.imageFormat, sc.ci.imageExtent.width, sc.ci.imageExtent.height);
     else
@@ -257,7 +266,7 @@ static void PresentOsdOnly(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint
     ScreenshotWrite(d, queue);
 }
 
-void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std::vector<VkSemaphore>& outWait)
+void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std::vector<VkSemaphore>& outWait, bool newFrame)
 {
     outWait.clear();
     if (!d->stereoEnabled) return;
@@ -279,7 +288,11 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
         if (it == d->swapchains.end()) continue;
         SwapchainInfo& sc = it->second;
         const uint32_t idx = info->pImageIndices[i];
-        // Frame generation: every image here already holds both eyes; only the weave has more to do.
+        // The depth assist's step, on every present path, once per frame the game drew: not again for the frames
+        // DLSS-G generates (the sample it takes comes from earlier frames).
+        if (newFrame) DepthAssistPresent(d, sc);
+        // Frame generation: every image here, real or generated, already holds both eyes squeezed side by side and is
+        // presented as it is, with the laser sight and the OSD over it; only the weave has more to do.
         if (FgOn() && !WeaveSelected()) { PresentOsdOnly(d, sc, queue, family, idx, info, outWait); continue; }
         if (idx >= sc.images.size())
         {
@@ -287,11 +300,9 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
             continue;
         }
         VkImage img = sc.images[idx], sib = VK_NULL_HANDLE;
-        if (!ImageIsStereo(d, img, &sib))
-        {
-            if (!FgOn()) { PresentOsdOnly(d, sc, queue, family, idx, info, outWait); continue; }
-            sib = img;
-        }
+        // Frame generation: `img` holds both eyes, squeezed; its own sibling, which nothing draws, takes no part.
+        if (FgOn()) sib = img;
+        else if (!ImageIsStereo(d, img, &sib)) { PresentOsdOnly(d, sc, queue, family, idx, info, outWait); continue; }
         if (!EnsureCompositeResources(d, sc, family)) return;
 
         // Weave when the output method asks for it and the interop is up;
@@ -303,6 +314,8 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
             static bool s_fellBack = false;
             if (!s_fellBack) { s_fellBack = true; Log("Weave unavailable, presenting side-by-side\n"); }
         }
+        // Frame generation without the weave: the squeezed pair is side by side already, and is presented as it is.
+        if (FgOn()) { PresentOsdOnly(d, sc, queue, family, idx, info, outWait); continue; }
         // Katanga: bo3b's open-source stereo viewer. Needs Katanga already running (setup
         // mutex opens / returns null). Pure-mutex protocol stalls the frame once on submit
         // but produces a wide-SBS shared texture Katanga composes on its D3D11 side.
@@ -372,25 +385,21 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
             ImageBarrier(img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT),
         };
         d->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, mid);
-        ScreenshotCopy(d, cb, sc.scratch, gInfo.Input.StereoActive ? sib : VK_NULL_HANDLE, sc.ci.imageFormat, (uint32_t)w, (uint32_t)h, FgOn());
+        ScreenshotCopy(d, cb, sc.scratch, gInfo.Input.StereoActive ? sib : VK_NULL_HANDLE, sc.ci.imageFormat, (uint32_t)w, (uint32_t)h, false);
 
         // Stereo toggle presents the left eye to both sides; the compute rail's shader handles SwapEyes
         // via a push constant, but the fragment fallback swaps at the C++ level.
         VkImage leftSrc  = sc.scratch;
         VkImage rightSrc = gInfo.Input.StereoActive ? sib : sc.scratch;
 
-        // 0.4.4 AutoFocus / LaserSight image correlator. img was already copied
-        // into sc.scratch above (left eye); sib still holds the right eye; both
-        // are in TRANSFER_SRC_OPTIMAL, so we feed the correlator with those.
-        // AutoFocusKick FIRST -- reads stagingBuf[idx] via GetRTData with the
-        // previous frame's data (sc.fences[idx] was just waited on at line 345,
-        // so that copy is complete). Then AutoFocusRecordCopy records a new
-        // CmdCopyImageToBuffer that overwrites stagingBuf[idx]; the GPU
-        // overwrite happens after QueueSubmit, never racing the read.
-        // Mirrors the DX11 SwapChain11Proxy::Present ordering at lines 741 - 779.
-        const void* scKey = (const void*)info->pSwapchains[i];
-        AutoFocusKick(scKey, idx);
-        AutoFocusRecordCopy(d, scKey, sc, cb, leftSrc, rightSrc, idx);
+        // The image correlator, fed the eye images in TRANSFER_SRC_OPTIMAL. The kick first: it reads this image's
+        // staging slot, whose copy landed before sc.fences[idx] (waited above) signalled; the copy recorded next
+        // overwrites the slot only once this command buffer runs.
+        AutoFocusKick(d, sc, idx);
+        AutoFocusRecordCopy(d, sc, cb, leftSrc, rightSrc, idx);
+        const uint32_t outMode = (uint32_t)gInfo.OutputMode;
+        // The laser sight into each eye, after the correlator's copy (it must not measure the sight) and the screenshot.
+        LaserSightDrawEyes(d, sc, cb, leftSrc, rightSrc, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, LaserSightScaleX(outMode), LaserSightScaleY(outMode));
 
         // Compute rail: Half/Full-SBS, Half/Full-TAB, Anaglyph, Row/Column Interleaved,
         // Checkerboard. Shader cases 1u/2u share the same Half-SBS pixel math (Full is a game-
@@ -400,7 +409,6 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
         // reason the fragment blit path below still runs.
         // Zondision (13, which rides Half-SBS) is not in the gate itself -- its own tick runs
         // elsewhere and the on-screen image is just the Half-SBS compute output by that point.
-        const uint32_t outMode = (uint32_t)gInfo.OutputMode;
         const bool computeRailMode = (outMode == 1u || outMode == 2u || outMode == 3u || outMode == 4u ||
                                       outMode == 5u || outMode == 6u || outMode == 7u || outMode == 8u ||
                                       outMode == 13u);  // Zondision rides Half-SBS on-screen
@@ -418,9 +426,10 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
             blit.dstSubresource = blit.srcSubresource;
             // Same source rect for both eyes: drop the band the shift uncovered in the right eye, which is otherwise stale
             // sibling bytes. Its left edge, or its right edge under a negative convergence.
-            const int32_t crop = EdgeCropPx(d->lastSep, w, Vk().VKEdgeCrop);
-            blit.srcOffsets[0] = { d->lastSep < 0.f ? 0 : crop, 0, 0 };
-            blit.srcOffsets[1] = { d->lastSep < 0.f ? w - crop : w, h, 1 };
+            int32_t x0 = 0, x1 = w;
+            EdgeCropSpan(d->lastSep, w, Vk().VKEdgeCrop, &x0, &x1);
+            blit.srcOffsets[0] = { x0, 0, 0 };
+            blit.srcOffsets[1] = { x1, h, 1 };
             blit.dstOffsets[0] = { 0, 0, 0 };
             blit.dstOffsets[1] = { w / 2, h, 1 };
             d->CmdBlitImage(cb, left, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
@@ -434,9 +443,6 @@ void CompositePresent(DeviceData* d, VkQueue queue, VkPresentInfoKHR* info, std:
         // the status strip / FPS counter / hotkey card through the same shader. Simpler
         // state transition rules too: the main path's dst is already in TRANSFER_DST,
         // which is what OsdDrawCompute expects both before and after.
-        // Laser-sight runs BEFORE OSD so the OSD's status strip overlays the crosshair,
-        // not the other way around.
-        LaserSightDraw(d, cb, img, (uint32_t)w, (uint32_t)h, (uint32_t)gInfo.OutputMode, sc.ci.imageFormat);
         OsdDrawCompute(d, cb, img, sc.ci.imageFormat, (uint32_t)w, (uint32_t)h);
 
         VkImageMemoryBarrier post[2] = {
@@ -477,12 +483,19 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_QueuePresentKHR(VkQueue queue, const 
 {
     DeviceData* d = FindDevice(queue);
     if (!d) return VK_ERROR_DEVICE_LOST;
-    StereoParamsUpdate(d);
+    // Once per frame the game drew: DLSS-G's generated frames present through here too, and carry no frame of their
+    // own (the stereo values, the depth readback and the depth assist would otherwise step at the presented rate).
+    const bool newFrame = FgNewFrame();
+    if (newFrame)
+    {
+        StereoParamsUpdate(d);
+        DepthSourcePresent(d);
+    }
     VkPresentInfoKHR info = *pPresentInfo;
     std::vector<VkSemaphore> wait;
     {
         PerfScope ps(d->perf.composite);
-        CompositePresent(d, queue, &info, wait);
+        CompositePresent(d, queue, &info, wait, newFrame);
     }
     if (!wait.empty())
     {

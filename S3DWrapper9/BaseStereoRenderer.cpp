@@ -90,6 +90,7 @@ extern "C" void Wiz3D_UnregisterActiveRenderer(class CBaseStereoRenderer* pRende
 
 CBaseStereoRenderer::CBaseStereoRenderer()
 :	CMonoRenderer()
+,	m_bDepthSourceNoTwins(false)
 ,	m_MainThreadId(0)
 ,	m_OrigD3DVersion(9)
 ,	m_BehaviorFlags(0)
@@ -807,7 +808,9 @@ void CBaseStereoRenderer::InitVariables()
 	m_bRHWVertexDeclaration = FALSE;
 	m_bOldShaderPerspectiveMatrix = FALSE;
 	m_bOldShaderInverseZ = FALSE;
-	m_bIsWorldMatrixIdenty = TRUE; 
+	m_StereoFrame = wiz3d::stereo::Snapshot((wiz3d::stereo::EyeMode)gInfo.SeparationMode);
+	m_StereoConvergence = 0.0f;
+	m_bIsWorldMatrixIdenty = TRUE;
 	m_bIsViewMatrixIdenty = TRUE; 
 	ZeroMemory(&m_OldViewPort, sizeof(D3DVIEWPORT9));
 
@@ -1268,6 +1271,7 @@ HRESULT CBaseStereoRenderer::StopEngine( )
 	m_pViewShader.Release();
 	m_pCopyShader.Release();
 	m_pCopyState.Release();
+	ReleaseDepthReadback();
 
 	m_pVSFont.Release();
 	m_pPSFont.Release();
@@ -1549,6 +1553,7 @@ CBaseStereoRenderer::~CBaseStereoRenderer()
 	UNHOOK_GET_DEVICE(Original_TextureSurface_GetDevice);		
 	UNHOOK_GET_DEVICE(Original_Surface_GetDevice);				
 	UNHOOK_GET_DEVICE(Original_Texture_GetDevice);
+	UnhookDepthSource();
 
 	if (gInfo.RHWModificationMethod == 1)
 	{
@@ -1937,7 +1942,7 @@ void CBaseStereoRenderer::DrawInfo(CBaseSwapChain* pSwapChain)
 					"Current shift = %d\nShift to hold = %d\nCurrentCorrelation = %u\n"
 					"DeviceMultithreaded = %s\n"
 					"OutputSubMode = %i %S\nIsCurrentGammaIdentity = %s\n"
-					"Custom multiplier = %.4f\nCustom convergence shift = %.4f\n"
+					"Custom multiplier = %.4f\nSeparation = %.4f\nConvergence = %.4f (manual %.4f)\n"
 					"Custom ZNear = %.4f\nWeapon Draw Calls = %d\n"
 					"Min Depth = %.4f\nMax Depth = %.4f\n"
 					"MiniHistogram = %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f\n",
@@ -1947,12 +1952,15 @@ void CBaseStereoRenderer::DrawInfo(CBaseSwapChain* pSwapChain)
 					pSwapChain->m_ShiftFinder.IsDeviceMultithreaded() ? "true" : "false", 
 					m_pOutputMethod->GetSubMode(), m_pOutputMethod->GetSubModeName(),
 					pSwapChain->m_CurrentRAMPisIdentity ? "true" : "false",
-					m_Input.Multiplier, m_Input.ConvergenceShift, m_Input.ZNear, m_nWeaponDrawCounter,
+					m_Input.Multiplier, m_StereoFrame.separation, m_StereoFrame.convergence, m_StereoFrame.convergenceManual, m_Input.ZNear, m_nWeaponDrawCounter,
 					pSwapChain->m_fMinDepthValue, pSwapChain->m_fMaxDepthValue, 
 					pSwapChain->m_MiniHistogram[0], pSwapChain->m_MiniHistogram[1],
 					pSwapChain->m_MiniHistogram[2], pSwapChain->m_MiniHistogram[3],
 					pSwapChain->m_MiniHistogram[4], pSwapChain->m_MiniHistogram[5],
 					pSwapChain->m_MiniHistogram[6], pSwapChain->m_MiniHistogram[7] );
+				char szDepthAssist[768];
+				FormatDepthAssistDebug(pSwapChain, szDepthAssist, sizeof(szDepthAssist));
+				strcat_s(szDebugInfo, sizeof(szDebugInfo), szDepthAssist);
 				break;
 			}
 		case 4:
@@ -2155,29 +2163,9 @@ void CBaseStereoRenderer::DrawInfo(CBaseSwapChain* pSwapChain)
 			}
 		}
 
-		// Laser-sight crosshair (replaces the dead resources.zip path).
-		// Gated by gInfo.Input.LaserSightEnable; the renderer no-ops when off.
-		if (!m_pLaserSight)
-			m_pLaserSight = new wiz3d::LaserSightRenderer9();
-		if (m_pLaserSight && m_pLaserSight->Init(m_Direct3DDevice))
-		{
-			if (bWideSBS) {
-				// Laser-sight uses its own per-eye convergence logic internally;
-				// in wide-SBS it still needs the widened viewport to not clip at
-				// the game-BB height.
-				const UINT eyeW = (UINT)(lrect.right - lrect.left);
-				const UINT eyeH = (UINT)(lrect.bottom - lrect.top);
-				m_pLaserSight->Render(m_Direct3DDevice, eyeW, eyeH);
-				m_pLaserSight->Render(m_Direct3DDevice, eyeW, eyeH);
-			} else if (bStereoOn) {
-				SetStereoRenderTarget<VIEWINDEX_RIGHT>();
-				m_pLaserSight->Render(m_Direct3DDevice, bbW, bbH);
-				SetStereoRenderTarget<VIEWINDEX_LEFT>();
-				m_pLaserSight->Render(m_Direct3DDevice, bbW, bbH);
-			} else {
-				m_pLaserSight->Render(m_Direct3DDevice, bbW, bbH);
-			}
-		}
+		// Laser-sight crosshair (replaces the dead resources.zip path), at the aim depth in each eye
+		// (BaseStereoRenderer_DepthAssist.cpp). In the wide target it relies on the widened viewport above.
+		DrawLaserSight(pSwapChain, bStereoOn, bWideSBS);
 
 		if (bWidenedVp) {
 			m_Direct3DDevice.SetViewport(&savedVp);

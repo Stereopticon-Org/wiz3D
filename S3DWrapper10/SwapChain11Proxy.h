@@ -30,6 +30,7 @@ typedef D3DCOLORVALUE DXGI_RGBA;     // see DXGIDeviceProxy.h — bundled
 #include <dxgi1_2.h>
 #include <dxgi1_5.h>   // IDXGISwapChain2/3/4
 #include "ShiftFinder11.h"           // 0.4.1 AutoFocus / LaserSight image correlator
+#include "DepthAssist.h"             // the depth-assist loops and the laser sight's aim depth
 #include "..\Shared\KatangaProducer.h" // 0.5.0 Katanga shared-texture producer
 #include "..\Shared\NV3DOutput.h"      // 0.5.0 NV3D-Lib shutter-glass output
 
@@ -45,6 +46,7 @@ class Device11Proxy;
 class Texture2D11Proxy;
 class OSDRenderer;
 class LaserSightRenderer;
+struct SceneDepthSample;
 
 // IDXGISwapChain4, so QI for SwapChain2/3/4 returns `this`: a game handed the real chain would Present and GetBuffer
 // past the proxy, mixing real and wrapped back buffers.
@@ -123,10 +125,7 @@ public:
     Device11Proxy*  GetParent()  const { return m_parent; }
     // DisableFullscreenModeEmulation=0 created this chain windowed though the game asked for fullscreen.
     void            EmulateFullscreen() { m_emulateFullscreen = true; m_gameFullscreen = TRUE; }
-    // 0.4.1 AutoFocus / LaserSight: LaserSightRenderer pulls the measured
-    // current-shift pixels from here to position the crosshair on the
-    // feature AutoFocus has locked onto. Returns nullptr before the first
-    // EnsureStereoBackBuffer completes.
+    // The image correlator (depth assist's fallback source); nullptr before the first EnsureStereoBackBuffer completes.
     wiz3d::ShiftFinder11* GetShiftFinder() { return m_shiftFinder.IsInitializedSuccessfully() ? &m_shiftFinder : nullptr; }
 
 private:
@@ -162,6 +161,10 @@ private:
     void    ReleaseStereoBackBuffer();
     void    ReleaseComposite();
     void    DoComposite();
+    // Depth assist, once per presented frame before the composite (DoComposite): the newest new depth sample (the scene
+    // depth's readback, else the correlator's), the loops, and the laser sight's place in each eye image.
+    void    DepthAssistFrame(ID3D11DeviceContext* ctx, const stereo::StereoFrame& frame);
+    void    PlaceSight(const stereo::StereoFrame& frame);
 
     // -----------------------------------------------------------------
     // Output mode. The composite picks a pixel shader per mode and
@@ -319,21 +322,30 @@ private:
     // after it over the real BB.
     OSDRenderer*              m_osd = nullptr;
 
-    // Laser sight overlay (Ctrl+Numpad / hotkey). Lazy-created on first
-    // frame that has LaserSightEnable=1; released in dtor.
+    // Laser sight (Ctrl+Numpad / hotkey): its sprite, made on the first frame it is on; released in dtor. The composite
+    // draws it into each eye image (DrawCompositePass) at m_sight: per eye image (0 the left, 1 the right) the sprite's
+    // top-left in eye UV and the reciprocal of its size in eye UV; off while the left is outside [0, 1] by far.
     LaserSightRenderer*       m_laser = nullptr;
+    unsigned                  m_depthSamples = 0;      // depth samples delivered (the grid picture's cadence in the log)
+    float                     m_sight[2][4] = {};
+    ID3D11Buffer*             m_compositeCB = nullptr;   // the composite's sight constants
 
-    // 0.4.1 AutoFocus / LaserSight image correlator. Shared infra lives in
-    // S3DAPI/ImageProcessing (worker thread + SSE converters); ShiftFinder11
-    // only owns the DX11 staging texture and the per-eye copy boxes. Driven
-    // from DoComposite once m_leftBB/m_rightBB are populated; its measured
-    // shift feeds Device11Proxy::m_autoFocus::UpdateZPS and the laser-sight
-    // crosshair position.
+    // Depth assist (DepthAssist.h): its loops, the scene depth's last readback, and the correlator's kicks.
+    DepthAssistLoop           m_assist;
+    SceneDepthSample*         m_depthSample = nullptr;
+    CorrelatorFrames          m_sfFrames;
+    unsigned                  m_presents = 0;            // presented frames, the correlator's frame index
+    UINT                      m_sfSeenKicks = 0;
+    unsigned                  m_sfKickSeenAt = 0;
+    bool                      m_sfResultPending = false;
+
+    // 0.4.1 image correlator. Shared infra lives in S3DAPI/ImageProcessing (worker thread + SSE converters);
+    // ShiftFinder11 only owns the DX11 staging ring and the per-eye copy boxes. DepthAssistFrame's fallback source,
+    // kicked only on frames the scene depth does not serve.
     wiz3d::ShiftFinder11      m_shiftFinder;
-    UINT                      m_shiftFrame = 0;
     // Snapshot of the active preset's stereo state used to spot user-driven
     // changes (hotkey tap on separation / convergence / preset slot) and
-    // invalidate the AutoFocus hold-shift so a fresh adjustment settles.
+    // invalidate the correlator's hold-shift so a fresh adjustment settles.
     unsigned                  m_sfLastPreset = 0xFFFFFFFFu;
     float                     m_sfLastSep    = -1.f;
     float                     m_sfLastConv   = 0.f;

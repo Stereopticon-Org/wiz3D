@@ -201,7 +201,7 @@ public:
         if (!s_layout.known || (m_anySlot ? cbuffer.compare(0, 2, "cb") != 0 : cbuffer != m_buffer)) return false;
         // FocalRays: screen passes rebuild from their own eye's depth with the game's projection; position chains are the core's.
         if (m_focalRays && !ctx.MovedOrigin()) return false;
-        if (!Transform(ctx, data, size, wiz3D_GetEffectiveEyeShift() * ctx.EyeShiftSign(), m_moveOrigin || ctx.MovedOrigin()))
+        if (!Transform(ctx, data, size, ctx.DrawEyeSep(false), m_moveOrigin || ctx.MovedOrigin()))
             return false;
         ++(ctx.MovedOrigin() ? m_moved : ctx.EditAtDispatch() ? m_atDispatch : m_atDraw);
         return true;
@@ -212,6 +212,9 @@ public:
         // The scene camera, for shaders that bind no camera block: the projection moved most often this frame.
         unsigned best = 0;
         for (const auto& c : m_byP00) if (c.second.count > best) { best = c.second.count; m_scene = c.second.latest; m_sceneValid = true; }
+        // The core's camera offsets read the same camera (stereo::SceneP00) while this feature moves one: a frame that
+        // moved none publishes nothing, and the published value lapses a frame later.
+        if (best) stereo::PublishCameraP00(m_scene.p00);
         if (report)
             DDILog("  [frame %u] right camera (this frame): moved at draws %u, at dispatches %u, origin-moved copies %u,"
                    " skipped %u (not the camera's projection), scene p00 %.4f, move %.4f, cameras %u\n", frame, m_atDraw,
@@ -230,15 +233,16 @@ public:
         m_byP00.clear();
     }
 
-    float CameraP00() const override { return m_scene.p00; }
-
-    // From the game's bytes of the camera block the bound shaders read; else the frame's scene camera.
+    // From the game's bytes of the camera block the bound shaders read; else the frame's scene camera, moved by this
+    // draw's separation and convergence.
     bool BoundCameraMove(Context11Proxy& ctx, CameraMove& out) const override
     {
         Buffer11Proxy* b = s_layout.known ? ctx.BoundNamedCB(m_buffer) : nullptr;
         if (b && !b->Shadow().empty() && Camera(ctx, b->Shadow().data(), b->Shadow().size(), out)) return true;
         if (!m_sceneValid) return false;
         out = m_scene;
+        out.d = stereo::CameraOffset(ctx.DrawEyeSep(false), ctx.DrawConvergence(ctx.EditAtDispatch()), out.p00);
+        for (int k = 0; k < 3; ++k) out.world[k] = out.d * out.right[k];
         return true;
     }
 
@@ -315,11 +319,11 @@ private:
         return (off >= 0 && o + 16 <= size) ? (const float*)(data + o) : nullptr;
     }
 
-    // The camera in a block's (left) bytes: p00 and the move d = eyeShift * conv along its right axis; false = not the
+    // The camera in a block's (left) bytes: p00 and the move d = e * c / p00 along its right axis; false = not the
     // scene camera's projection (not at the presented aspect) or no eye shift.
     static bool Camera(Context11Proxy& ctx, const unsigned char* data, size_t size, CameraMove& out)
     {
-        const float eyeShift = wiz3D_GetEffectiveEyeShift() * ctx.EyeShiftSign();
+        const float eyeShift = ctx.DrawEyeSep(false);
         if (eyeShift == 0.f) return false;
         Device11Proxy* dev = ctx.Parent();
         const float present = (dev && dev->GetPresentHeight()) ? (float)dev->GetPresentWidth() / dev->GetPresentHeight() : 0.f;
@@ -354,8 +358,8 @@ private:
             out.p00 = p00;
             for (int k = 0; k < 3; ++k) out.right[k] = R[k] / rn;
         }
-        // A menu's own 3D view takes the gameplay camera's parallax (UiProjectionParallax SceneNear), as its geometry does.
-        out.d = eyeShift * stereo::UiParallaxScale(out.p00) * stereo::Convergence();
+        // Every camera takes the frame's clip separation, a menu's own 3D view included, as its geometry does.
+        out.d = stereo::CameraOffset(eyeShift, ctx.DrawConvergence(ctx.EditAtDispatch()), out.p00);
         for (int k = 0; k < 3; ++k) out.world[k] = out.d * out.right[k];
         return true;
     }
@@ -375,8 +379,8 @@ private:
         return true;
     }
 
-    // The game's (left) bytes become the right camera's: origin kept, the projection family takes x += b*w - p00*d;
-    // origin moved (eye-ray passes), positions += d*R and projections take the skew x += b*w only.
+    // The game's (left) bytes become the right camera's: origin kept, the projection family takes x += b*w - p00*d
+    // (b = e, p00*d = e*c); origin moved (eye-ray passes), positions += d*R and projections take the skew x += b*w only.
     bool Transform(Context11Proxy& ctx, unsigned char* data, size_t size, float eyeShift, bool movedOrigin)
     {
         auto row = [&](int off, int r) -> float* { return const_cast<float*>(Row(data, size, off, r)); };
@@ -384,11 +388,10 @@ private:
         if (!Camera(ctx, data, size, cam)) { if (!s_layout.registers) ++m_skipped; return false; }
         // Found by its bytes in any slot: the view-projection's x axis has the projection's p00 too.
         if (s_layout.registers && !AxisAgrees(data, size, s_layout.viewProj, cam.p00)) return false;
-        eyeShift *= stereo::UiParallaxScale(cam.p00);
         PerP00& seen = m_byP00[(int)(cam.p00 * 1000.f + 0.5f)];
         ++seen.count;
         seen.latest = cam;
-        const float p00 = cam.p00, d = cam.d, b = eyeShift * p00;
+        const float p00 = cam.p00, d = cam.d, b = eyeShift, conv = ctx.DrawConvergence(ctx.EditAtDispatch());
         // The translation in clip x: none where the origin moves with the camera, -p00*d where it stays.
         const float t = movedOrigin ? 0.f : -p00 * d;
         // Layout="Rows": each matrix is edited a column per register, as the rest assumes, and stored back as rows.
@@ -398,7 +401,7 @@ private:
         if (haveP)
             for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) P[r][c] = row(s_layout.proj, r)[c];
         // SV_Position matrices, before the view-projection moves: the right pixel stands for the left one.
-        for (UINT s : s_layout.svPositions) ++(SvPositionToRight(data, size, (int)s, P, haveP, b) ? m_svMoved : m_svOdd);
+        for (UINT s : s_layout.svPositions) ++(SvPositionToRight(data, size, (int)s, P, haveP, b, conv) ? m_svMoved : m_svOdd);
         // Register fields are checked against the bytes: an inverse is edited only where the game's is one.
         const bool invProjOk = !s_layout.registers || (haveP && IsInverseOf(data, size, s_layout.invProj, P));
         if (s_layout.registers && s_layout.invProj >= 0) ++(invProjOk ? m_inverses : m_inverseOdd);
@@ -415,11 +418,11 @@ private:
             for (UINT n : s_layout.nearPlanes) if (n + 4 <= size) *(float*)(data + n) *= 1.f + fabsf(b);
         }
         // FocalRays: the ray (depth * ndc / focal) has no skew term, so the view takes it: x_view = x_ray + skew*z, with
-        // w = P3.z * z; InvView * S and S^-1 * View, the projection left as the game's.
+        // w = P3.z * z and the clip skew b over the focal; InvView * S and S^-1 * View, the projection left as the game's.
         const bool skewInView = movedOrigin && m_focalRays && haveP;
         if (skewInView)
         {
-            const float skew = -eyeShift * (float)P[3][2];
+            const float skew = -(b / p00) * (float)P[3][2];
             for (int r = 0; r < 3; ++r) if (float* iv = row(s_layout.invView, r)) iv[2] += skew * iv[0];
             if (float* v0 = row(s_layout.view, 0)) if (float* v2 = row(s_layout.view, 2)) for (int k = 0; k < 4; ++k) v0[k] -= skew * v2[k];
         }
@@ -467,7 +470,7 @@ private:
             const bool infinite = haveP && fabs(P[2][2]) < 1e-6 && nearZ > 0.0 && fabs(P[3][2] - 1.0) < 1e-4;
             if (infinite && LoadMatrix(data, size, s_layout.clipToPrevClip, CP))
             {
-                const double kz = (double)b * stereo::Convergence() / nearZ;
+                const double kz = (double)b * conv / nearZ;
                 double Bt[4][4] = { { 1, 0, -kz, b }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 } };
                 double At[4][4] = { { 1, 0, kz, -b }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 } };
                 double T[4][4] = {}, R[4][4] = {};
@@ -491,7 +494,6 @@ private:
         }
         // Screen matrices take (x*W, y*W, W, 1), the right pixel's x the left's minus b*W plus b*C: input W -= b * input x,
         // input 1 += b*C * input x (element [r][k] is input k's part of output r here).
-        const float conv = stereo::Convergence();
         for (UINT s : s_layout.screens)
         {
             if (!ScreenShaped(data, size, (int)s, p00)) { ++m_screenOdd; continue; }
@@ -504,7 +506,8 @@ private:
 
     // An SV_Position matrix (pixel x, y, device z, 1; a column per register), pixel-to-clip with the left view-projection:
     // input x becomes px + (W/2)*b*(C/w - 1), 1/w from device z by the projection's z row.
-    static bool SvPositionToRight(unsigned char* data, size_t size, int off, const double P[4][4], bool haveP, float b)
+    static bool SvPositionToRight(unsigned char* data, size_t size, int off, const double P[4][4], bool haveP, float b,
+                                  float c)
     {
         double VP[4][4], S[4][4], M[4][4] = {};
         if (!haveP || !LoadMatrix(data, size, s_layout.viewProj, VP) || !LoadMatrix(data, size, off, S)) return false;
@@ -518,7 +521,7 @@ private:
             return false;
         const double m22 = P[2][2], m23 = P[2][3];
         if (fabs(P[3][2] - 1.0) > 1e-3 || fabs(P[3][3]) > 1e-4 || m23 == 0.0) return false;
-        const double half = 1.0 / sx, conv = stereo::Convergence();
+        const double half = 1.0 / sx, conv = c;
         const double kz = half * b * conv / m23, k1 = -half * b * (1.0 + conv * m22 / m23);
         float* f = (float*)(data + off);
         for (int r = 0; r < 4; ++r) { f[r * 4 + 2] += (float)(kz * S[r][0]); f[r * 4 + 3] += (float)(k1 * S[r][0]); }
