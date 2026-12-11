@@ -176,7 +176,7 @@ namespace NonWide
 		{
 			DepthSourceTag tag;
 			DWORD size = sizeof(tag);
-			if (SUCCEEDED(This->GetPrivateData(DepthSourceTag_GUID, &tag, &size)) && size == sizeof(tag))
+			if (SUCCEEDED(This->GetPrivateData(DepthSourceTag_GUID, &tag, &size)) && size == sizeof(tag) && !tag.gameTexture)
 				pDesc->Format = tag.originalFormat;
 		}
 		return hResult;

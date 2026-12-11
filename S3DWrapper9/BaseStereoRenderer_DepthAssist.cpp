@@ -143,7 +143,7 @@ static PROXYSTDMETHOD(DepthSourceSurface_GetContainer)(IDirect3DSurface9* This, 
 	{
 		DepthSourceTag tag;
 		DWORD size = sizeof(tag);
-		if (SUCCEEDED(This->GetPrivateData(DepthSourceTag_GUID, &tag, &size)) && size == sizeof(tag))
+		if (SUCCEEDED(This->GetPrivateData(DepthSourceTag_GUID, &tag, &size)) && size == sizeof(tag) && !tag.gameTexture)
 		{
 			*ppContainer = NULL;
 			CComPtr<IDirect3DDevice9> pDevice;
@@ -444,7 +444,9 @@ HRESULT CBaseStereoRenderer::CreateDepthSourceSurface(UINT Width, UINT Height, D
 	// The wide target's narrow per-eye twins are only for a texture the game samples, which a stand-in never is; the
 	// legacy extract path latches them, so they are kept while it (or the debug replacement) is on.
 	m_bDepthSourceNoTwins = !(GINFO_REPLACEDSSURFACES || gInfo.ExtractDepthBuffer);
+	m_bCreatingDepthSource = true;
 	NSCALL(CreateTexture(Width, Height, 1, D3DUSAGE_DEPTHSTENCIL, textureFormat, D3DPOOL_DEFAULT, &pTex, NULL)); // use internal method
+	m_bCreatingDepthSource = false;
 	m_bDepthSourceNoTwins = false;
 	CComPtr<IDirect3DSurface9> pSurf;
 	if (SUCCEEDED(hResult) && pTex)
@@ -1061,9 +1063,10 @@ bool CBaseStereoRenderer::StretchRectDepthSource(IDirect3DSurface9* pSourceSurfa
 {
 	if (!pSourceSurface || !pDestSurface || m_DepthReadback.liveSurfaces.Get() == 0)
 		return false;
+	// The game's own depth textures are texture levels to it as well: D3D9's own rules apply to their copies.
 	DepthSourceTag srcTag, dstTag;
-	const bool bSrc = GetDepthSourceTag(pSourceSurface, srcTag);
-	const bool bDst = GetDepthSourceTag(pDestSurface, dstTag);
+	const bool bSrc = GetDepthSourceTag(pSourceSurface, srcTag) && !srcTag.gameTexture;
+	const bool bDst = GetDepthSourceTag(pDestSurface, dstTag) && !dstTag.gameTexture;
 	if (!bSrc && !bDst)
 		return false;
 
@@ -1539,4 +1542,53 @@ void CBaseStereoRenderer::DrawLaserSight(CBaseSwapChain* pSwapChain, bool bStere
 		wsd::OverlayCentre(EyeGeometryOf(pSwapChain, true), eLeft, convergence, invW, mode, aimX, aimY, x, y);
 		m_pLaserSight->Render(m_Direct3DDevice, x, y);
 	}
+}
+
+// A sampleable depth texture the game created itself, of the presented size and a stereo pair or wide: the scene's
+// depth buffer of a game that samples its depth (Fable III's INTZ). It needs no stand-in: its level 0, the surface the
+// game binds, is tagged and counted as a depth source as a stand-in is.
+void CBaseStereoRenderer::TagGameDepthTexture(IDirect3DTexture9* pTex, UINT Width, UINT Height, D3DFORMAT Format)
+{
+	if (!pTex || m_bCreatingDepthSource || !gInfo.DepthAssistDepthBuffer || !IsPresentedDepthSize(Width, Height))
+		return;
+	if (Format != FOURCC_INTZ && Format != FOURCC_DF24 && Format != FOURCC_DF16 && Format != FOURCC_RAWZ)
+		return;
+	CComPtr<IDirect3DSurface9> pSurf;
+	if (FAILED(pTex->GetSurfaceLevel(0, &pSurf)) || !pSurf)
+		return;
+
+	DepthSourceTag tag;
+	ZeroMemory(&tag, sizeof(tag));
+	tag.originalFormat = Format;
+	tag.textureFormat = Format;
+	tag.eyeWidth = Width;
+	tag.eyeHeight = Height;
+	tag.gameTexture = TRUE;
+	bool bStereo = false;
+	CComPtr<IWideSurfaceData> pWideData;
+	DWORD size = sizeof(IUnknown*);
+	if (SUCCEEDED(pSurf->GetPrivateData(__uuidof(IWideSurfaceData), (void*)&pWideData, &size)) && pWideData)
+	{
+		D3DSURFACE_DESC desc;
+		const SIZE* pOffset = pWideData->GetOffset();
+		bStereo = SUCCEEDED(pSurf->GetDesc(&desc)) && pOffset->cx == 0 && pOffset->cy == (LONG)Height &&
+			desc.Width == Width && desc.Height == HEIGHTMUL * Height;
+		tag.wide = TRUE;
+		tag.textureHeight = desc.Height;
+	}
+	else
+	{
+		CComPtr<IDirect3DSurface9> pRight;
+		GetStereoObject(pSurf, &pRight);
+		bStereo = pRight != NULL;
+		tag.wide = FALSE;
+		tag.textureHeight = Height;
+	}
+	if (!bStereo || FAILED(pSurf->SetPrivateData(DepthSourceTag_GUID, &tag, sizeof(tag), 0)) ||
+		FAILED(m_DepthReadback.liveSurfaces.Track(pSurf)))
+		return;
+	static LONG s_logged = 0;
+	if (InterlockedIncrement(&s_logged) <= 4)
+		D9Log("[wiz3D] DX9 depth assist: reading the game's own depth texture %ux%u (%s)\n", Width, Height,
+			tag.wide ? "wide" : "stereo pair");
 }

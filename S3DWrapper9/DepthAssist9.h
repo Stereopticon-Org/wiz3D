@@ -15,8 +15,9 @@
 #include "DepthGrid9.h"
 #include "..\Shared\AutoConvergence.h"
 
-// Private data (DepthSourceTag_GUID) on a depth-stencil surface the wrapper created as a sampleable depth texture in
-// place of the surface the game asked for (CBaseStereoRenderer::CreateDepthSourceSurface).
+// Private data (DepthSourceTag_GUID) on a depth-stencil surface depth assist reads: one the wrapper created as a
+// sampleable depth texture in place of the surface the game asked for (CBaseStereoRenderer::CreateDepthSourceSurface),
+// or the level of a sampleable depth texture the game made itself (TagGameDepthTexture).
 struct DepthSourceTag
 {
 	D3DFORMAT	originalFormat;		// what the game asked for, and what its GetDesc reports
@@ -25,6 +26,9 @@ struct DepthSourceTag
 	UINT		eyeHeight;
 	UINT		textureHeight;		// eyeHeight, or twice it in the wide target, whose left eye is the top half
 	BOOL		wide;
+	// The game's own depth texture (an INTZ one a 3D Vision era game samples): a texture level to the game as well, so
+	// the stand-in's disguise (GetContainer, depth copies) does not apply to it.
+	BOOL		gameTexture;
 };
 
 extern const GUID DepthSourceTag_GUID;

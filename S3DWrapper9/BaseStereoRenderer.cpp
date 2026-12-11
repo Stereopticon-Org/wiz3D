@@ -126,6 +126,7 @@ CBaseStereoRenderer::CBaseStereoRenderer()
 ,	m_nCubeTextureCounter(0)
 ,	m_nVolumeTextureCounter(0)
 ,	m_bNVPerfHUDInitOk( false )
+,	m_bCreatingDepthSource(false)
 
 #ifndef FINAL_RELEASE
 ,	m_nTexturesSize(0)

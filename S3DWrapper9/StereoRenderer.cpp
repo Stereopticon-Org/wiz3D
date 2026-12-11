@@ -550,6 +550,9 @@ STDMETHODIMP CStereoRenderer::CreateTexture(UINT Width, UINT Height, UINT Levels
 		{
 			SetStereoObject(pLeftTexture, pRightTexture);
 			SetTextureType(pLeftTexture, Mono);
+			// A sampleable depth texture of the game's own: depth assist reads it (a stand-in is tagged by its creator).
+			if (Usage & D3DUSAGE_DEPTHSTENCIL)
+				TagGameDepthTexture(pLeftTexture, Width, Height, Format);
 
 #ifndef FINAL_RELEASE
 			TCHAR buffer[128];

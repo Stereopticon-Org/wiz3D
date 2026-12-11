@@ -1494,6 +1494,9 @@ STDMETHODIMP CWideStereoRenderer::CreateTexture(UINT Width, UINT Height, UINT Le
 
 		CheckYouTubeTexture(Width, Height, Usage, Format, Pool, *ppTexture);
 	}
+	// A sampleable depth texture of the game's own: depth assist reads it (a stand-in is tagged by its creator).
+	if (CreateInStereo && Succeded(hResult) && (Usage & D3DUSAGE_DEPTHSTENCIL))
+		TagGameDepthTexture(*ppTexture, Width, Height, Format);
 	if ((Usage & D3DUSAGE_RENDERTARGET) > 0) 
 		m_nRenderTargetTextureCounter++;
 	else if ((Usage & D3DUSAGE_DEPTHSTENCIL) > 0) 

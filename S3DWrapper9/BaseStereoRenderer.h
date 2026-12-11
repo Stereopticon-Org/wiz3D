@@ -669,6 +669,11 @@ public:
 									D3DMULTISAMPLE_TYPE MultiSample, IDirect3DSurface9** ppSurface);
 	// Set around CreateDepthSourceSurface's CreateTexture: the wide target then makes no narrow per-eye twins.
 	bool						m_bDepthSourceNoTwins;
+	// A sampleable depth texture the game creates itself (a 3D Vision era game samples its depth from one, which the
+	// stand-in path for depth-stencil surfaces never sees) is read by depth assist as a stand-in is. Set while
+	// CreateDepthSourceSurface makes a stand-in through CreateTexture, which its creator tags.
+	bool						m_bCreatingDepthSource;
+	void						TagGameDepthTexture(IDirect3DTexture9* pTex, UINT Width, UINT Height, D3DFORMAT Format);
 	// After m_DepthStencil changes, and on Clear(ZBUFFER) before the clear.
 	void						OnDepthStencilBound();
 	void						OnDepthClear(float Z);
