@@ -96,8 +96,7 @@
 			     1 m to the horizon fell between 0.86 and 1.00 of sep - a
 			     uniform sideways translation with no depth in it at all. -->
 			<Preset Index="0">
-				<One_div_ZPS Value="0.200000" />
-				<StereoBase Value="0.060000" />
+				<Convergence Value="5" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -131,8 +130,7 @@
 			<!-- A door about two metres away sits at w = 77: convergence at 60 puts a room's near walls at the screen, and
 			     StereoBase 0.36 gives a far-field shift of 0.006 (StereoBase / convergence), as in RDR 2 -->
 			<Preset Index="0">
-				<One_div_ZPS Value="0.016667" />
-				<StereoBase Value="0.360000" />
+				<Convergence Value="59.9988" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -179,8 +177,7 @@
 		<!-- DOOM (2016)'s preset: idTech 6 world units -->
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.016667" />
-				<StereoBase Value="0.360000" />
+				<Convergence Value="59.9988" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -206,8 +203,7 @@
 		<VKDepthSprites Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.016667" />
-				<StereoBase Value="0.360000" />
+				<Convergence Value="59.9988" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -220,7 +216,8 @@
 	</Profile>
 	<Profile Name="Cemu">
 		<File Name="Cemu.exe" />
-		<!-- Wii U: register-chain positions, screen varyings, edge crop; the separation scale is BOTW's projection P00 -->
+		<!-- Wii U: register-chain positions, screen varyings, edge crop; VKSeparationScale is BOTW's projection P00, the
+		     stand-in x scale for camera offsets until a camera projection is detected -->
 		<VKSeparationScale Value="1.2063"/>
 		<VKSmallDrawUnshift Value="0"/>
 		<VKEdgeCrop Value="1"/>
@@ -317,8 +314,6 @@
 		<VKPushConstantOrder Value="1"/>
 		<VKComputeRemap Value="1"/>
 		<VKDoubleFroxelVolumes Value="1"/>
-		<!-- The hotkeys' separation is too strong here: half of it, half of each step -->
-		<VKSeparationScale Value="0.5"/>
 		<!-- As Wolfenstein II: characters near the camera have vertices inside the default unit-w band (stretching) -->
 		<VKUnitWEpsilon Value="0.000001"/>
 		<!-- As Lichii: dust and other effects are mesh-shader draws, replayed for the right eye -->
@@ -560,8 +555,7 @@
 		<ForceVSyncOff Value="0" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.160664" />
-				<StereoBase Value="0.174264" />
+				<Convergence Value="6.2241697" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -589,8 +583,7 @@
 		<CreateOneComponentRTInMono Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.036482" />
-				<StereoBase Value="0.241343" />
+				<Convergence Value="27.410778" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -609,8 +602,7 @@
 		<Presets>
 			<SwapEyes Value="0" />
 			<Preset Index="0">
-				<One_div_ZPS Value="0.024368" />
-				<StereoBase Value="3.533098" />
+				<Convergence Value="41.037426" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -630,8 +622,7 @@
 		<Presets>
 			<SwapEyes Value="0" />
 			<Preset Index="0">
-				<One_div_ZPS Value="0.500000" />
-				<StereoBase Value="0.003192" />
+				<Convergence Value="2" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -658,9 +649,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.046404" />
-                <StereoBase Value="0.080000" />
-                <AutoFocusEnable Value="0" />
+				<Convergence Value="21.549866" />
 			</Preset>
 		</Presets>
 	</Profile>	
@@ -704,8 +693,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.010511" />
-				<StereoBase Value="0.495110" />
+				<Convergence Value="95.13843" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -729,8 +717,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.356402" />
-				<StereoBase Value="0.160000" />
+				<Convergence Value="2.8058204" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -868,8 +855,7 @@
 		<MonoFixedPipeline Value="1"/>
 		<Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.186112" />
-                <StereoBase Value="0.282936" />
+                <Convergence Value="5.373109" />
             </Preset>
 		</Presets>
 	</Profile>
@@ -890,12 +876,9 @@
 	<Profile Name="Sid Meier's Railroads">
 		<File Name="Railroads.exe" />
 		<File Name="RailRoadsDemo.exe" />
-		<SeparationScale Value="10"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.040476" />
-				<StereoBase Value="0.060000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="24.706" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -908,9 +891,8 @@
 		<File Name="Freelancer.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="-0.199939" />
-				<StereoBase Value="0.060000" />
-				<AutoFocusEnable Value="1" />
+				<Convergence Value="-5.0015255" />
+				<DepthAssist Value="AutoFocus" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -950,8 +932,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.166575" />
-				<StereoBase Value="0.202536" />
+				<Convergence Value="6.0033018" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -964,9 +945,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.171117" />
-				<StereoBase Value="0.187572" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="5.8439547" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -978,9 +957,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.075986" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -991,11 +968,10 @@
 			<VertexShader CRC="0xBF55FA42"/>
 			<VertexShader CRC="0x39562611"/>
 		</Mono>
+		<Separation Value="0" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.000000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1007,8 +983,7 @@
 		</Stereo>
 		<Presets>
 			<Preset Index="1">
-				<StereoBase Value="1.04" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1019,9 +994,7 @@
 		</Stereo>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.521500" />
-				<StereoBase Value="0.120000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="1.9175455" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1048,9 +1021,7 @@
 		</Mono>
         <Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.022100" />
-                <StereoBase Value="0.496000" />
-				<AutoFocusEnable Value="0" />
+                <Convergence Value="45.2488688" />
             </Preset>
         </Presets>
 	</Profile>
@@ -1074,8 +1045,7 @@
 		</Multiplier>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.060511" />
-				<StereoBase Value="0.160000" />
+				<Convergence Value="16.52592" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1116,8 +1086,7 @@
 		</Multiplier>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.041380" />
-				<StereoBase Value="0.160000" />
+				<Convergence Value="24.166264" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1143,15 +1112,12 @@
 		</Stereo>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.103600" />
-				<StereoBase Value="0.136000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="9.65251" />
 			</Preset>
 		</Presets>
 	</Profile>
 	<Profile Name="Google Earth">
 		<File Name="googleearth.exe"/>
-		<SeparationScale Value="0.01"/>
 	</Profile>
 	<Profile Name="S.T.A.L.K.E.R.">
 		<File Name="XR_3DA.exe"/>
@@ -1167,8 +1133,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="1.888815" />
-				<StereoBase Value="0.023068" />
+				<Convergence Value="0.5294325" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1211,9 +1176,7 @@
 		<CreateSquareDSInMono Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.240000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1226,9 +1189,7 @@
 		</Multiplier>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.027600" />
-				<StereoBase Value="0.452080" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="36.231884" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1256,14 +1217,12 @@
         </Multiplier>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.116200" />
-				<StereoBase Value="0.148400" />
+				<Convergence Value="8.605852" />
 			</Preset>
 		</Presets>
 	</Profile>
 	<Profile Name="Silent Hunter 3">
 		<File Name="sh3.exe" />
-		<SeparationScale Value="0.1"/>
 	</Profile>
 	<Profile Name="Silent Hunter Wolves of the Pacific">
 		<File Name="sh4.exe" />
@@ -1289,9 +1248,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.200000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1329,9 +1286,7 @@
 		<CreateDSThatLessThanBBInMono Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.285802" />
-				<StereoBase Value="0.623690" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="3.498926" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1381,9 +1336,7 @@
 		<AdditionalMatrixName Value="ViewProj" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.029900" />
-				<StereoBase Value="1.067920" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="33.444816" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1394,9 +1347,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.007839" />
-				<StereoBase Value="1.485860" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="127.56729" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1411,9 +1362,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.044500" />
-				<StereoBase Value="0.548800" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="22.47191" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1429,8 +1378,7 @@
 		-->
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="-0.001401" />
-				<StereoBase Value="0.161000" />
+				<Convergence Value="-713.7759" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1459,9 +1407,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.010700" />
-				<StereoBase Value="0.708640" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="93.457944" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1485,9 +1431,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.014800" />
-				<StereoBase Value="0.220000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="67.567568" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1500,9 +1444,7 @@
 		<AdditionalMatrixName Value="gXfPrevProj" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.366829" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1522,19 +1464,15 @@
 		</Mono>
 		<Presets>
 			<Preset Index="1">
-				<StereoBase Value="1.04" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
 	<Profile Name="Burnout Paradise">
 		<File Name="BurnoutParadise.exe"/>
-		<SeparationScale Value="0.3" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.965476" />
-				<StereoBase Value="0.020000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="1.0357585" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1544,9 +1482,7 @@
 		<CreateSquareDSInMono Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.057700" />
-				<StereoBase Value="0.080000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="17.331023" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1557,8 +1493,7 @@
 		<Presets>
 			<SwapEyes Value="0" />
 			<Preset Index="0">
-				<One_div_ZPS Value="0.094343" />
-				<StereoBase Value="0.160000" />
+				<Convergence Value="10.599621" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1574,9 +1509,7 @@
 		<AdditionalMatrixName Value="k_mObjectToClip_Previous" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.039700" />
-				<StereoBase Value="0.280000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="25.188917" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1604,9 +1537,7 @@
 		</Stereo>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.035400" />
-				<StereoBase Value="0.200000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="28.2485876" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1618,9 +1549,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.380000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1640,9 +1569,7 @@
 		<CreateSquareDSInMono Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.623947" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1659,9 +1586,7 @@
 		<CreateDSThatLessThanBBInMono Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.085900" />
-				<StereoBase Value="0.440000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="11.6414435" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1673,9 +1598,7 @@
 		<CreateDSThatLessThanBBInMono Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.844100" />
-				<StereoBase Value="0.120000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="1.1846938" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1700,8 +1623,7 @@
 		<!-- fix green screen at start with dual monitors outputs -->
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.091775" />
-				<StereoBase Value="1.138030" />
+				<Convergence Value="10.896214" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1774,9 +1696,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.009300" />
-				<StereoBase Value="0.330480" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="107.52688" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1786,9 +1706,7 @@
 		<RenderNonMatrixShadersInMono Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.022100" />
-				<StereoBase Value="0.497280" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="45.2488688" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1811,9 +1729,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.021500" />
-				<StereoBase Value="0.661680" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="46.511628" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1858,8 +1774,7 @@
 		     and will need Hunter captures of the view-proj matrix path. -->
 		<Presets>
 			<Preset Index="1">
-				<StereoBase Value="1.50" />
-				<One_div_ZPS Value="0.15" />
+				<Convergence Value="6.6666667" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1885,8 +1800,7 @@
 		</Stereo>
 		<Presets>
 			<Preset Index="1">
-				<StereoBase Value="1.04" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1908,9 +1822,7 @@
 		<ModeObtainingDepthBuffer Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.035300" />
-				<StereoBase Value="0.549440" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="28.328612" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1958,9 +1870,7 @@
 		<CreateDSThatLessThanBBInMono Value="1" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="-0.001493" />
-				<StereoBase Value="1.077554" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="-669.79236" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1977,9 +1887,7 @@
 		<CreateDSThatLessThanBBInMono Value="1" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.020600" />
-				<StereoBase Value="0.447840" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="48.54369" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -1991,9 +1899,7 @@
 		<CreateDSThatLessThanBBInMono Value="1" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.016200" />
-				<StereoBase Value="0.610080" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="61.728395" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2030,9 +1936,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.018000" />
-				<StereoBase Value="0.227520" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="55.555556" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2042,8 +1946,7 @@
 		<AdditionalMatrixName Value="prevViewProj" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.062738" />
-				<StereoBase Value="0.215678" />
+				<Convergence Value="15.939303" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2064,9 +1967,7 @@
 		<MonoRHWPipeline Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.147300" />
-				<StereoBase Value="0.220000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="6.788866" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2078,9 +1979,7 @@
 		<CreateDSThatLessThanBBInMono Value="1" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.034300" />
-				<StereoBase Value="0.336000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="29.154519" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2104,9 +2003,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2125,14 +2022,12 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.032572" />
-				<StereoBase Value="0.160000" />
+				<Convergence Value="30.701216" />
 			</Preset>
 		</Presets>
 	</Profile>
 	<Profile Name="Serious Sam 2">
 		<File Name="sam2.exe"/>
-		<SeparationScale Value="0.005"/>
 	</Profile>
 	<Profile Name="Sexy Beach 3">
 		<File Name="Sexy Beach 3.exe"/>
@@ -2158,9 +2053,7 @@
 		<CreateSquareDSInMono Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.039300" />
-				<StereoBase Value="0.656000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="25.445293" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2180,9 +2073,7 @@
 		</Stereo>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.039300" />
-				<StereoBase Value="0.656000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="25.445293" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2194,9 +2085,7 @@
 		<CreateDSThatLessThanBBInMono Value="1" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.098200" />
-				<StereoBase Value="0.200000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10.183299" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2208,9 +2097,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.098200" />
-				<StereoBase Value="0.200000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10.183299" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2271,9 +2158,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.220000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2290,9 +2175,7 @@
 		<RenderNonMatrixShadersInMono Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.021900" />
-				<StereoBase Value="0.320000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="45.6621" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2612,8 +2495,7 @@
         </Mono>
         <Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.021151" />
-                <StereoBase Value="0.502831" />
+                <Convergence Value="47.279088" />
             </Preset>
         </Presets>
     </Profile>
@@ -2626,9 +2508,7 @@
 		</Multiplier>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.454376" />
-				<StereoBase Value="0.068479" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="2.2008205" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2678,9 +2558,7 @@
 		<FixNone16x9TextPosition Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.014000" />
-				<StereoBase Value="0.200000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="71.42857" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2761,8 +2639,7 @@
 		<MultiWindowsMode Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="2.004625" />
-				<StereoBase Value="0.022940" />
+				<Convergence Value="0.4988464" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2785,8 +2662,7 @@
 		<Presets>
 			<SwapEyes Value="0" />
 			<Preset Index="0">
-				<One_div_ZPS Value="0.106753" />
-				<StereoBase Value="0.160000" />
+				<Convergence Value="9.367418" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2797,7 +2673,6 @@
 	</Profile>
 	<Profile Name="Silent Hunter 5">
 		<File Name="sh5.exe" />
-		<SeparationScale Value="0.1"/>
 		<MonoFixedPipelineCheckingMethodIndex Value="2"/>
 	</Profile>
 	<Profile Name="Splinter Cell Conviction">
@@ -2813,9 +2688,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.624174" />
-				<StereoBase Value="0.000670" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="1.60211736" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2827,9 +2700,7 @@
 		<CreateDSThatLessThanBBInMono Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.147000" />
-				<StereoBase Value="1.048000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="6.802721" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2857,9 +2728,7 @@
 		<CreateRTThatLessThanBBInMono Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2874,9 +2743,7 @@
 		<MonoDrawFromMemory Value="1"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.206143" />
-				<StereoBase Value="0.277437" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="4.8510015" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2901,9 +2768,8 @@
 		</Stereo>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.161645"/>
-				<StereoBase Value="0.046396"/>
-				<AutoFocusEnable Value="1"/>
+				<Convergence Value="6.186396"/>
+				<DepthAssist Value="AutoFocus"/>
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2940,9 +2806,7 @@
 		</Mono> 	
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.127568"/>
-				<StereoBase Value="0.127325"/>
-				<AutoFocusEnable Value="0"/>
+				<Convergence Value="7.8389565"/>
 			</Preset>
 		</Presets>
 	</Profile>
@@ -2971,9 +2835,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.844048"/>
-				<StereoBase Value="0.020000"/>
-				<AutoFocusEnable Value="0"/>
+				<Convergence Value="1.18476674"/>
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3003,9 +2865,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.025353"/>
-				<StereoBase Value="0.525861"/>
-				<AutoFocusEnable Value="0"/>
+				<Convergence Value="39.443064"/>
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3019,9 +2879,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.265798"/>
-				<StereoBase Value="0.044464"/>
-				<AutoFocusEnable Value="0"/>
+				<Convergence Value="3.7622555"/>
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3033,9 +2891,7 @@
 		<RenewHookMode Value="2" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3047,9 +2903,7 @@
 		<File Name="BioShock2.exe"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.011400" />
-				<StereoBase Value="0.525600" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="87.7193" />
 			</Preset>
 		</Presets>
 		<Mono>
@@ -3089,9 +2943,7 @@
 		</Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.016421"/>
-				<StereoBase Value="0.498333"/>
-				<AutoFocusEnable Value="0"/>
+				<Convergence Value="60.897631"/>
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3116,8 +2968,7 @@
 		</Mono>
 		<Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="-0.001547" />
-                <StereoBase Value="40.000000" />
+                <Convergence Value="-646.4124" />
             </Preset>
         </Presets>
     </Profile>
@@ -3130,9 +2981,7 @@
 		</Multiplier>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.026800" />
-				<StereoBase Value="0.401440" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="37.313433" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3155,9 +3004,7 @@
 		</Mono> 
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.068954"/>
-				<StereoBase Value="0.326572"/>
-				<AutoFocusEnable Value="0"/>
+				<Convergence Value="14.502422"/>
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3208,8 +3055,7 @@
         <CreateDSThatLessThanBBInMono Value="1" />
 		<Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.082237" />
-                <StereoBase Value="0.200000" />
+                <Convergence Value="12.159977" />
             </Preset>
         </Presets>
     </Profile>
@@ -3224,9 +3070,7 @@
         </Mono>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.021399" />
-				<StereoBase Value="0.896387" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="46.731156" />
 			</Preset>
         </Presets>
     </Profile>
@@ -3238,9 +3082,7 @@
         <CreateDSThatLessThanBBInMono Value="1" />
         <Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.050563" />
-                <StereoBase Value="0.486275" />
-                <AutoFocusEnable Value="0" />
+                <Convergence Value="19.777308" />
             </Preset>
         </Presets> 
     </Profile>
@@ -3250,9 +3092,7 @@
 		<File Name="AlienBreed2Assault.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.133738" />
-				<StereoBase Value="0.130141" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="7.4773064" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3260,9 +3100,7 @@
 		<File Name="swarm.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3270,9 +3108,7 @@
 		<File Name="AN2.dat" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3280,9 +3116,7 @@
 		<File Name="exigo.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.038668" />
-				<StereoBase Value="0.229720" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="25.861177" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3290,18 +3124,14 @@
 		<File Name="bcr.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.072467" />
-				<StereoBase Value="0.154471" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="13.7993845" />
 			</Preset>
 		</Presets>
 	</Profile>
 	<Profile Name="Beowulf">
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3309,9 +3139,7 @@
 		<File Name="QuestViewer.exe" />>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.173036" />
-				<StereoBase Value="0.140000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="5.7791442" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3319,9 +3147,7 @@
 		<File Name="Skate3.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.760858" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3329,19 +3155,17 @@
 		<File Name="Skate3-Rus.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
 	<Profile Name="Sims 2 EP1">
 		<File Name="Sims2EP1.exe" />
+		<Separation Value="0" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.116007" />
-				<StereoBase Value="0.000000" />
-				<AutoFocusEnable Value="1" />
+				<Convergence Value="8.62017" />
+				<DepthAssist Value="AutoFocus" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3349,9 +3173,7 @@
 		<File Name="SplinterCell4.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="1.031623" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3359,9 +3181,7 @@
 		<File Name="Singularity.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3369,19 +3189,13 @@
 		<File Name="ForgedAlliance.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 			<Preset Index="1">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 			<Preset Index="2">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3389,9 +3203,7 @@
 		<File Name="Shadowgrounds.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="4.141872" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3399,9 +3211,7 @@
 		<File Name="SniperElite.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3409,9 +3219,7 @@
 		<File Name="RavenShield.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.320000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3419,9 +3227,7 @@
 		<File Name="Fahrenheit.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.319363" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3429,9 +3235,7 @@
 		<File Name="FEARXP2.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.432116" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3439,9 +3243,7 @@
 		<File Name="RichardBurnsRally.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.171981" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3449,9 +3251,7 @@
 		<File Name="TwoWorlds.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.334943" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3459,9 +3259,7 @@
 		<File Name="Eragon.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.140000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3469,9 +3267,7 @@
 		<File Name="DarkCrusade.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3479,9 +3275,7 @@
 		<File Name="Soulstorm.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.060000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3489,9 +3283,7 @@
 		<File Name="W40k.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3499,9 +3291,7 @@
 		<File Name="WallaceGromit101.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.302927" />
-				<StereoBase Value="0.020000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="3.3011254" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3509,9 +3299,7 @@
 		<File Name="WallaceGromit102.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.020000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3519,9 +3307,7 @@
 		<File Name="Virtua Tennis 2009.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.205731" />
-				<StereoBase Value="0.080000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="4.8607162" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3529,9 +3315,7 @@
 		<File Name="cryostasis.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3539,9 +3323,7 @@
 		<File Name="DungeonSiege2.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.202786" />
-				<StereoBase Value="0.262600" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="4.931307" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3549,9 +3331,7 @@
 		<File Name="cnc3ep1.dat" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.838082" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3559,9 +3339,7 @@
 		<File Name="cnc3game.dat" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.414963" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3569,9 +3347,7 @@
 		<File Name="CNC4.game" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.120000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3579,9 +3355,7 @@
 		<File Name="De Blob.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3589,9 +3363,7 @@
 		<File Name="chromadrome2.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100208" />
-				<StereoBase Value="37.515972" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="9.979243" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3599,9 +3371,7 @@
 		<File Name="hl2.exe" CmdLine="-game dod" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.200000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3609,9 +3379,7 @@
 		<File Name="drakensang.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="9.069331" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3620,9 +3388,7 @@
 		<File Name="BlackOpsMP.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.214286" />
-				<StereoBase Value="0.040000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="4.6666604" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3630,9 +3396,7 @@
 		<File Name="DefenseGrid.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.011809" />
-				<StereoBase Value="0.746716" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="84.681175" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3640,9 +3404,7 @@
 		<File Name="Condemned.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.126164" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3650,9 +3412,7 @@
 		<File Name="Cars.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.200000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3660,9 +3420,7 @@
 		<File Name="flatout.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.126139" />
-				<StereoBase Value="0.200000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="7.927762" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3670,9 +3428,8 @@
 		<File Name="Freelancer.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="-0.199939" />
-				<StereoBase Value="0.060000" />
-				<AutoFocusEnable Value="1" />
+				<Convergence Value="-5.0015255" />
+				<DepthAssist Value="AutoFocus" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3680,9 +3437,7 @@
 		<File Name="Risen.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.101500" />
-				<StereoBase Value="0.072000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="9.852217" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3690,9 +3445,7 @@
 		<File Name="Majesty2.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.147300" />
-				<StereoBase Value="0.220000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="6.788866" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3700,9 +3453,7 @@
 		<File Name="Sins of a Solar Empire.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.025500" />
-				<StereoBase Value="0.220000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="39.215686" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3710,9 +3461,7 @@
 		<File Name="MirrorsEdge.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.014800" />
-				<StereoBase Value="0.220000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="67.567568" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3720,9 +3469,7 @@
 		<File Name="Borderlands.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.037600" />
-				<StereoBase Value="0.320000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="26.595745" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3731,8 +3478,7 @@
 		<Presets>
 			<SwapEyes Value="0" />
 			<Preset Index="0">
-				<One_div_ZPS Value="0.012340" />
-				<StereoBase Value="0.160000" />
+				<Convergence Value="81.03728" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3740,9 +3486,7 @@
 		<File Name="mafia2.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.102894" />
-				<StereoBase Value="0.180000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="9.7187397" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3750,9 +3494,7 @@
 		<File Name="deadrising2.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3760,9 +3502,7 @@
 		<File Name="MEGAMANX8.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3770,9 +3510,7 @@
 		<File Name="biahh.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.088778" />
-				<StereoBase Value="0.397557" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="11.2640519" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3780,9 +3518,7 @@
 		<File Name="EiB.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.505066" />
-				<StereoBase Value="0.240000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="1.97993926" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3790,9 +3526,7 @@
 		<File Name="white.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.097011" />
-				<StereoBase Value="0.184426" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10.308109" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3800,9 +3534,7 @@
 		<File Name="STGame.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.491027" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3810,9 +3542,7 @@
 		<File Name="SR2_pc.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.260000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3820,9 +3550,7 @@
 		<File Name="Movies.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.029127" />
-				<StereoBase Value="0.140000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="34.332406" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3830,9 +3558,7 @@
 		<File Name="OR2006C2C.EXE" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3840,9 +3566,7 @@
 		<File Name="KapowMulti.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.040000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3850,9 +3574,7 @@
 		<File Name="mbwr_pc.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.296637" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3860,9 +3582,7 @@
 		<File Name="simulator.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100323" />
-				<StereoBase Value="12.356541" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="9.967804" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3870,9 +3590,7 @@
 		<File Name="Game.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.387870" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3880,9 +3598,7 @@
 		<File Name="BGH10.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3890,9 +3606,7 @@
 		<File Name="Build_12_12_10.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.028943" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="34.5506686" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3900,19 +3614,13 @@
 		<File Name="zenoclash.exe"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 			<Preset Index="1">
-				<One_div_ZPS Value="0.051900" />
-				<StereoBase Value="0.352000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="19.267823" />
 			</Preset>
 			<Preset Index="2">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3922,9 +3630,7 @@
 		<LaserSightEnable Value="0" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.624000" />
-				<StereoBase Value="0.056000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="1.6025641" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3932,9 +3638,7 @@
 		<File Name="AssassinsCreedIIGame.exe"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.180000" />
-				<StereoBase Value="0.189480" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="5.55555556" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3942,9 +3646,7 @@
 		<File Name="dow2.exe" />
 		<Presets>
 			<Preset Index="0">
-                <One_div_ZPS Value="0.039155" />
-                <StereoBase Value="0.256000" />
-				<AutoFocusEnable Value="0" />
+                <Convergence Value="25.539522" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3952,9 +3654,7 @@
 		<File Name="AvP.exe"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.031411" />
-				<StereoBase Value="0.060000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="31.835981" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3962,9 +3662,7 @@
 		<File Name="OFDR.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.020000" />
-				<StereoBase Value="0.200000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="50" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3972,9 +3670,7 @@
 		<File Name="DamnGame.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.025600" />
-				<StereoBase Value="0.280000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="39.0625" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3982,9 +3678,7 @@
 		<File Name="ffow.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.029500" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="33.898305" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -3992,9 +3686,7 @@
 		<File Name="rfg.exe"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.032700" />
-				<StereoBase Value="0.240000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="30.58104" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4002,9 +3694,7 @@
 		<File Name="DAOrigins.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.070500" />
-				<StereoBase Value="0.331760" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="14.184397" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4012,9 +3702,7 @@
 		<File Name="acess.exe"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.059200" />
-				<StereoBase Value="0.220000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="16.891892" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4022,9 +3710,7 @@
 		<File Name="mm.exe"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.027600" />
-				<StereoBase Value="0.452080" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="36.231884" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4032,9 +3718,7 @@
 		<File Name="NinjaBlade.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.112000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4042,9 +3726,7 @@
 		<File Name="ArmA.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="-0.032086" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="-31.16624" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4052,19 +3734,13 @@
 		<File Name="Wolf2.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="-0.023191" />
-				<StereoBase Value="0.123361" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="-43.120176" />
 			</Preset>
 			<Preset Index="1">
-				<One_div_ZPS Value="0.165757" />
-				<StereoBase Value="0.111611" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="6.0329277" />
 			</Preset>
 			<Preset Index="2">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.160000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4095,8 +3771,7 @@
 		<File Name="ArmyOps.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.023989" />
-				<StereoBase Value="0.160000" />
+				<Convergence Value="41.685773" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4104,8 +3779,7 @@
 		<File Name="SupremeCommander.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.500000" />
-				<StereoBase Value="0.038243" />
+				<Convergence Value="2" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4113,8 +3787,7 @@
 		<File Name="Fury.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.026952" />
-				<StereoBase Value="0.160000" />
+				<Convergence Value="37.102998" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4129,8 +3802,7 @@
 		<File Name="MOHADemo.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.069631" />
-				<StereoBase Value="0.160000" />
+				<Convergence Value="14.36142" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4138,9 +3810,7 @@
 		<File Name="Civilization4.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.100000" />
-				<StereoBase Value="0.120000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4148,8 +3818,7 @@
 		<File Name="FarCry.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="1.434963" />
-				<StereoBase Value="0.028177" />
+				<Convergence Value="0.69688208" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4161,9 +3830,7 @@
 		<File Name="FEAR.exe"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.026905" />
-				<StereoBase Value="0.436500" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="37.167813" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4172,8 +3839,7 @@
 		<DontLockMouse Value="1" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.012298" />
-				<StereoBase Value="2.885422" />
+				<Convergence Value="81.31403" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4181,9 +3847,7 @@
 		<File Name="hl2.exe" CmdLine="-game episodic"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.088600" />
-				<StereoBase Value="0.106400" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="11.286682" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4191,8 +3855,7 @@
 		<File Name="hl2.exe" CmdLine="-game cstrike"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.044783" />
-				<StereoBase Value="0.160000" />
+				<Convergence Value="22.329902" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4206,9 +3869,7 @@
 		<File Name="hl2.exe" CmdLine="-game portal" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.041700" />
-				<StereoBase Value="0.480000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="23.980815" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4216,8 +3877,7 @@
 		<File Name="gta_sa.exe" />
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.273759" />
-				<StereoBase Value="0.161000" />
+				<Convergence Value="3.652848" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4225,9 +3885,7 @@
         <File Name="ARES.exe" />
         <Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.010878" />
-                <StereoBase Value="0.205212" />
-                <AutoFocusEnable Value="0" />
+                <Convergence Value="91.928663" />
             </Preset>
         </Presets>
     </Profile>
@@ -4235,9 +3893,7 @@
         <File Name="Divinity2.exe" />
         <Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.298374" />
-                <StereoBase Value="0.020000" />
-                <AutoFocusEnable Value="0" />
+                <Convergence Value="3.35149845" />
             </Preset>
         </Presets>
     </Profile>
@@ -4245,9 +3901,7 @@
         <File Name="DCGame.exe" />
         <Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.048348" />
-                <StereoBase Value="0.113427" />
-                <AutoFocusEnable Value="0" />
+                <Convergence Value="20.683379" />
             </Preset>
         </Presets>
     </Profile>
@@ -4255,9 +3909,7 @@
 		<File Name="rift.exe" />
         <Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.154977" />
-                <StereoBase Value="0.080000" />
-                <AutoFocusEnable Value="0" />
+                <Convergence Value="6.4525704" />
             </Preset>
         </Presets>
     </Profile>
@@ -4265,9 +3917,7 @@
         <File Name="SamMax301.exe" />
         <Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.001350" />
-                <StereoBase Value="0.607981" />
-                <AutoFocusEnable Value="0" />
+                <Convergence Value="740.7407" />
             </Preset>
         </Presets>
     </Profile>
@@ -4275,9 +3925,7 @@
         <File Name="ProtoGalaxy.exe" />
         <Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.039905" />
-                <StereoBase Value="0.256637" />
-                <AutoFocusEnable Value="0" />
+                <Convergence Value="25.059516" />
             </Preset>
         </Presets>
     </Profile>
@@ -4285,9 +3933,7 @@
         <File Name="dmc3se.exe" />
         <Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.017210" />
-                <StereoBase Value="0.455001" />
-                <AutoFocusEnable Value="0" />
+                <Convergence Value="58.10575" />
             </Preset>
         </Presets>
     </Profile>
@@ -4295,9 +3941,7 @@
         <File Name="worldoftanks.exe" />
         <Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.100000" />
-                <StereoBase Value="0.300000" />
-                <AutoFocusEnable Value="0" />
+                <Convergence Value="10" />
             </Preset>
         </Presets>
     </Profile>
@@ -4309,9 +3953,7 @@
 		</Mono>
         <Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.032303" />
-                <StereoBase Value="0.216575" />
-                <AutoFocusEnable Value="0" />
+                <Convergence Value="30.956877" />
             </Preset>
         </Presets>
     </Profile>
@@ -4319,9 +3961,7 @@
 		<File Name="ShippingPC-StormGame.exe"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.127568"/>
-				<StereoBase Value="0.127325"/>
-				<AutoFocusEnable Value="0"/>
+				<Convergence Value="7.8389565"/>
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4329,8 +3969,7 @@
         <File Name="witcher2.EXE" />
         <Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.054072" />
-                <StereoBase Value="0.200000" />
+                <Convergence Value="18.49386" />
             </Preset>
         </Presets>
     </Profile>
@@ -4338,8 +3977,7 @@
         <File Name="garshasp.exe" />
         <Presets>
             <Preset Index="0">
-                <One_div_ZPS Value="0.001573" />
-                <StereoBase Value="5.370628" />
+                <Convergence Value="635.7279" />
             </Preset>
         </Presets>
     </Profile>
@@ -4364,15 +4002,13 @@
 		     bigger panels; Preset[2] (Numpad 9) wider convergence for close-up. -->
 		<Presets>
 			<Preset Index="0">
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 			<Preset Index="1">
-				<StereoBase Value="1.30" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
 			</Preset>
 			<Preset Index="2">
-				<One_div_ZPS Value="0.070000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="14.285714" />
 			</Preset>
 		</Presets>
 	</Profile>
@@ -4408,9 +4044,7 @@
 		<File Name="hl2.exe"/>
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.038300" />
-				<StereoBase Value="0.320000" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="26.109661" />
 			</Preset>
 		</Presets>
 	</Profile>

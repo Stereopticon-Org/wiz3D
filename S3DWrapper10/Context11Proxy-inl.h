@@ -29,7 +29,9 @@
 #include "ShiftUV11.h"         // 0.5.0 <ShiftUV/> primitive
 #include "RightRecorder11.h"   // BatchRightEye
 #include "GpuTimer11.h"        // CollectDebugInformation: GPU time of our work
+#include "SceneDepth11.h"      // the scene's depth for depth assist and the crosshair
 #include <d3dcompiler.h>       // D3DDisassemble: the UAV slots a compute shader reads
+#include <atomic>
 #include <cctype>
 #include <sstream>
 #include <set>
@@ -50,31 +52,10 @@ static constexpr UINT kMaxClassInst  = Context11Proxy::kMaxClassInst;
 namespace wiz3d
 {
 
-// Stage 4c: walk the captured CB bytes 64-byte (4x4 float) at a time. If the
-// chunk matches the D3D row-major perspective projection pattern, apply the
-// configured eye-shift to the m[2][0] element so the right eye renders with
-// a horizontally-offset projection.
-//
-// D3D row-major perspective projection layout (HLSL default mul order):
-//   m[0][0]=xScale   m[0][1]=0     m[0][2]=0       m[0][3]=0
-//   m[1][0]=0        m[1][1]=yScale m[1][2]=0      m[1][3]=0
-//   m[2][0]=0        m[2][1]=0     m[2][2]=zFactor m[2][3]=1
-//   m[3][0]=0        m[3][1]=0     m[3][2]=zOffset m[3][3]=0
-//
-// As floats[0..15], we check floats[11]==1 (m[2][3]) and floats[15]==0
-// (m[3][3]) — distinguishes perspective projections from identity, view,
-// world, and orthographic. m[0][0] != 0 too (some xScale). When matched,
-// add eyeShift to floats[8] (m[2][0]). This is the standard "horizontal
-// off-axis projection" stereo trick used by iZ3D and 3DMigoto for view-
-// shift without parallax errors.
-// Stage 4e.2: targeted modifier. matrices[] enumerates known matrix start
-// registers (matrixRegister) + their transposed flag. Each register is
-// 16 bytes (4 floats). Non-transposed (HLSL row_major): matrix spans
-// 4 consecutive registers row-by-row; m[2][0] is at the (register+2)*16
-// byte offset, component 0. Transposed (HLSL default column_major): same
-// 4 registers but stored column-by-column; m[2][0] is at register*16 + 8.
-// We also need m[0][0] (xScale) to scale the shift by — at offset 0 of
-// the first register in both layouts.
+// A matrix in a constant buffer the right eye shifts (ApplyTargetedEyeShiftToCB). Each register is 16 bytes (4 floats).
+// Non-transposed (HLSL row_major): the matrix spans 4 consecutive registers row by row. Transposed (HLSL default
+// column_major): the same 4 registers column by column. The forward shift is stereo::ShiftMatrix: column 0 += e times
+// the w-producing column, _41 -= e * c.
 struct EyeShiftMatrix
 {
     DWORD matrixRegister;   // register index inside CB
@@ -120,8 +101,8 @@ struct ScopedTicks
 
 // The frame state the files share, defined in Context11Proxy.cpp.
 extern float s_camP00;
+extern unsigned s_camP00Frame;
 extern bool  s_uiProjectionParallax;
-extern unsigned s_scaledByCamera;
 extern unsigned s_lightOnlyKept;
 extern std::map<int, std::pair<unsigned, float>> s_cleanP00Votes;
 extern float    s_sceneP00;
@@ -140,20 +121,17 @@ float ProfileShaderMultiplier(Device11Proxy* parent, void* vs);
 // Per-shader ConvergenceShift from the active profile (<VertexShader CRC=... ConvergenceShift="...">).
 // Returns 0 when no profile entry applies, matching DX9's m_CurrentConvergenceShift reset default.
 float ProfileShaderConvergenceShift(Device11Proxy* parent, void* vs);
-// Effective per-shader convergence in world units. Mirrors DX9's inline matrix shift
-// (BaseStereoRenderer-inl.h:47 / 109 / 165): new_conv = 1 / (1/ZPS + shift). Returns the global
-// StereoConvergence() when shift==0.
+// The convergence of a draw whose vertex shader is vs: stereo::ShaderConvergence of the frame's convergence and the
+// shader's profile ConvergenceShift (the frame's when it has none).
 float ResolveShaderConvergence(Device11Proxy* parent, void* vs);
-float EyeShiftB(float eyeShift);
-float StereoConvergence();
-float EyeOffsetM41(float eyeShift);
 bool  ZRowOf(const float* f, bool transposed, float& m22, float& m23);
 bool  CameraFamily(const float* f, bool transposed);
+// The forward shift x += eyeShift * (w - conv) on each target, the exact inverse on each unprojection, the camera offset
+// on each view translation.
 void  ApplyTargetedEyeShiftToCB(unsigned char* data, size_t byteCount,
                                 float eyeShift,
                                 float conv,
                                 const std::vector<EyeShiftMatrix>& matrices,
-                                bool fullColumn,
                                 unsigned* outShifted = nullptr,
                                 unsigned* outRejected = nullptr,
                                 unsigned* outInvPatched = nullptr,

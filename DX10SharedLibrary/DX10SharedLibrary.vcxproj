@@ -779,6 +779,10 @@
     <ClInclude Include="..\S3DWrapper10\ResourceWrapper.h" />
     <ClInclude Include="..\S3DWrapper10\ShaderHunter.h" />
     <ClInclude Include="..\S3DWrapper10\ShiftFinder11.h" />
+    <ClInclude Include="..\S3DWrapper10\ShiftFinderD3D10.h" />
+    <ClInclude Include="..\S3DWrapper10\SceneDepth11.h" />
+    <ClInclude Include="..\S3DWrapper10\DepthAssist.h" />
+    <ClInclude Include="..\S3DWrapper10\StereoState.h" />
     <ClInclude Include="..\S3DWrapper10\ShaderResourceViewWrapper.h" />
     <ClInclude Include="..\S3DWrapper10\ShaderWrapper.h" />
     <ClInclude Include="..\S3DWrapper10\StereoResourceWrapper.h" />

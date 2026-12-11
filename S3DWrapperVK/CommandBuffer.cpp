@@ -110,6 +110,9 @@ struct SetBind
     VkDescriptorSet  set = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     std::vector<uint32_t> dyn;
+    // `dyn` is this set's share of the bind's dynamic offsets: false when the layout's per-set counts were not known
+    // or did not add up to the bind's, so a re-bind from here would pass the wrong offsets.
+    bool             dynKnown = true;
 };
 
 struct PushRange
@@ -176,6 +179,15 @@ struct CmdState
     SetBind  compSets[32];
     std::vector<uint8_t> compPushes[32];        // serialised pushes, compute bind point
     VkPipelineLayout     compPushLayout[32] = {};
+    // When each compute slot was last bound or pushed: DepthAtPassEnd puts them back in that order, so a later bind
+    // with another layout disturbs what it disturbed for the game and nothing the game still had.
+    uint32_t             compSeq[32] = {};
+    uint32_t             compSeqNext = 0;
+    // The first command recorded since the reset whose state the layer does not keep (a pass-through bind or push, a
+    // push-constant range past the kept ones), a literal; null when the kept state is all there is. A dispatch the
+    // layer adds could not be followed by an exact restore, so DepthAtPassEnd records none.
+    const char*      untracked = nullptr;
+    bool             condOpen = false;           // the game's conditional rendering is active (outside the replay)
     VkPipeline       compPipeline = VK_NULL_HANDLE;
     VkPipelineLayout compLayout = VK_NULL_HANDLE;
     bool             compRemap = false;          // bound compute pipeline reads set 8 (VKComputeRemap)
@@ -224,6 +236,20 @@ struct CmdState
     VkRenderPassBeginInfo passBegin = {};
     std::vector<VkClearValue> clears;
     VkFramebuffer passSibling = VK_NULL_HANDLE;
+    VkFramebuffer passGameFb = VK_NULL_HANDLE;   // the game's own framebuffer (passBegin names the sibling)
+    // Dynamic rendering: the game's depth and stencil attachments before the sibling swap (the depth source).
+    VkImageView dynGameDepthView = VK_NULL_HANDLE;
+    VkImageLayout dynGameDepthLayout = VK_IMAGE_LAYOUT_UNDEFINED, dynGameStencilLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkAttachmentStoreOp dynGameDepthStore = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    // Scene-depth reductions recorded into this command buffer (DepthSourcePassEnd), handed over at its submit.
+    std::vector<DepthRecord> depthRecs;
+    // Frame starts (StereoParamsFlush): the current stereo pass's doubled depth image (the game's, the left eye's), and
+    // the doubled depth images this command buffer clears (CmdStateDepthClears).
+    VkImage passDepthImage = VK_NULL_HANDLE;
+    // Those clears and each stereo pass's draws on its doubled depth, in command order (FrameStarts.h); the current
+    // pass's draws an event already holds (a clear inside a pass ends one).
+    std::vector<DepthEvent> depthEvents;
+    unsigned passDrawsNoted = 0;
     // Dynamic rendering: the right eye's begin info, every view swapped for its sibling.
     bool dynPass = false, dynHasDepth = false, dynHasStencil = false;
     bool shadGtHud = false;   // flatUiPasses: this pass is UI (BeginDynamicPass)
@@ -311,8 +337,11 @@ void CmdStateFree(DeviceData* d, VkCommandBuffer cb)
     d->cmdGen.fetch_add(1, std::memory_order_release);
 }
 
-static void ResetState(CmdState* s)
+static void ResetState(DeviceData* d, CmdState* s)
 {
+    // Reductions that were never submitted are dropped with the recording.
+    for (const DepthRecord& r : s->depthRecs)
+        if (!r.submitted) d->depthRecordsOpen.fetch_sub(1, std::memory_order_relaxed);
     const VkCommandBuffer cb = s->cb;
     const bool sec = s->secondary, secLevel = s->secondaryLevel;
     const bool foreign = s->foreign;
@@ -940,6 +969,7 @@ static void TrackPush(DeviceData* d, CmdState* s, VkPipelineBindPoint bp, VkPipe
     {
         KeepPushes(count, pWrites, s->compPushes[set], s->compPushLayout[set] == layout);
         s->compPushLayout[set] = layout;
+        s->compSeq[set] = ++s->compSeqNext;
         // As for graphics: a push replaces the slot's set, or BindComputeShadows would rebind its stale shadow
         // instead of re-pushing.
         s->compSets[set].set = VK_NULL_HANDLE;
@@ -980,7 +1010,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdPushDescriptorSetWithTemplateKHR(
     {
         std::lock_guard<std::shared_mutex> g(d->lock);
         auto it = d->templates.find(t);
-        if (it == d->templates.end()) return;
+        if (it == d->templates.end()) { if (!s->untracked) s->untracked = "a push through an unknown template"; return; }
         info = it->second;
     }
     std::vector<VkWriteDescriptorSet> writes;
@@ -1069,7 +1099,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_ResetCommandPool(VkDevice device, VkC
             if (kv.second == pool)
             {
                 auto it = d->cmdStates.find(kv.first);
-                if (it != d->cmdStates.end()) ResetState(it->second);
+                if (it != d->cmdStates.end()) ResetState(d, it->second);
             }
     }
     return d->ResetCommandPool(device, pool, flags);
@@ -1093,7 +1123,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_BeginCommandBuffer(VkCommandBuffer cb
 {
     DeviceData* d = FindDevice(cb);
     CmdState* s = State(d, cb);
-    ResetState(s);
+    ResetState(d, s);
     // VKDynamicRendering: secondaries that begin and end their own rendering are primaries to us; only one continuing
     // a pass inherits anything.
     if (Vk().VKDynamicRendering && s->secondaryLevel) s->secondary = (pBeginInfo->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT) != 0;
@@ -1109,7 +1139,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_EndCommandBuffer(VkCommandBuffer cb)
 static VKAPI_ATTR VkResult VKAPI_CALL Hook_ResetCommandBuffer(VkCommandBuffer cb, VkCommandBufferResetFlags flags)
 {
     DeviceData* d = FindDevice(cb);
-    ResetState(State(d, cb));
+    ResetState(d, State(d, cb));
     return d->ResetCommandBuffer(cb, flags);
 }
 
@@ -1189,14 +1219,19 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdBindDescriptorSets(
         // set compatibility), so each can be re-bound on its own.
         uint32_t used = 0;
         const CmdState::LayoutFacts* f = LayoutFactsFor(d, s, layout);
+        uint32_t counted = 0;
+        for (uint32_t i = 0; i < count; ++i) counted += (f && first + i < f->dyn.size()) ? f->dyn[first + i] : 0;
+        const bool dynKnown = counted == dynCount;
+        if (first + count > 32 && !s->untracked) s->untracked = "a set bound past slot 31";
         for (uint32_t i = 0; i < count && first + i < 32; ++i)
         {
             SetBind& b = table[first + i];
             b.set = pSets[i];
             b.layout = layout;
             b.dyn.clear();
+            b.dynKnown = dynKnown;
             if (bp == VK_PIPELINE_BIND_POINT_GRAPHICS) s->gfx.pushSets[first + i].clear();
-            else s->compPushes[first + i].clear();
+            else { s->compPushes[first + i].clear(); s->compSeq[first + i] = ++s->compSeqNext; }
             const uint32_t n = (f && first + i < f->dyn.size()) ? f->dyn[first + i] : 0;
             if (n && used + n <= dynCount) b.dyn.assign(pDyn + used, pDyn + used + n);
             // More dynamic offsets than kept: never guess a range.
@@ -1349,15 +1384,99 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdPushConstants(VkCommandBuffer cb, VkPi
         if (!slot && s->gfx.pushes.size() < cap) { s->gfx.pushes.emplace_back(); slot = &s->gfx.pushes.back(); }
         // Full: the range written longest ago gives way, not the one being written now.
         if (!slot && Vk().VKPushConstantOrder)
+        {
             slot = &*std::min_element(s->gfx.pushes.begin(), s->gfx.pushes.end(), [](const PushRange& a, const PushRange& b) { return a.seq < b.seq; });
+            if (!s->untracked) s->untracked = "a push-constant range given way";
+        }
         if (slot) { slot->layout = layout; slot->stages = stages; slot->offset = offset; slot->size = size; memcpy(slot->data, pValues, size); slot->seq = ++s->gfx.pushSeq; }
+        else if (!s->untracked) s->untracked = "more push-constant ranges than kept";
     }
+    else if (!s->untracked) s->untracked = "a push-constant range over 256 bytes";
     if (Recording(s) && !s->replaying)
     {
         Rec& r = Push(s, Op::PushConstants);
         r.h[0] = (uint64_t)layout; r.u[0] = stages; r.u[1] = offset; r.u[2] = size;
         Payload(s, r, pValues, size);
     }
+}
+
+// VK_KHR_maintenance6 / Vulkan 1.4. By the spec each of these is the original command issued once per pipeline bind
+// point its stages name, so it is taken through that command's hook: its bindings are kept, recorded for the right eye's
+// replay and put back after the layer's own work. What has no original form (a layout given only in its pNext chain, a
+// stage of another bind point, no original push-descriptor command on the device) is passed on as it is, and the
+// command buffer is marked untracked.
+static void MarkUntracked(DeviceData* d, VkCommandBuffer cb, const char* why)
+{
+    CmdState* s = State(d, cb);
+    if (!s->untracked) s->untracked = why;
+}
+
+static bool BindPointsOf(VkShaderStageFlags stages, VkPipelineBindPoint* out, uint32_t* n)
+{
+    const VkShaderStageFlags gfx = VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT;
+    const VkShaderStageFlags rt = VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR | VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR |
+                                  VK_SHADER_STAGE_MISS_BIT_KHR | VK_SHADER_STAGE_INTERSECTION_BIT_KHR | VK_SHADER_STAGE_CALLABLE_BIT_KHR;
+    *n = 0;
+    if (!stages || (stages & ~(gfx | rt | VK_SHADER_STAGE_COMPUTE_BIT))) return false;
+    if (stages & gfx) out[(*n)++] = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    if (stages & VK_SHADER_STAGE_COMPUTE_BIT) out[(*n)++] = VK_PIPELINE_BIND_POINT_COMPUTE;
+    if (stages & rt) out[(*n)++] = VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR;
+    return true;
+}
+
+static VKAPI_ATTR void VKAPI_CALL Hook_CmdBindDescriptorSets2(VkCommandBuffer cb, const VkBindDescriptorSetsInfo* pInfo)
+{
+    DeviceData* d = FindDevice(cb);
+    VkPipelineBindPoint bps[3];
+    uint32_t n = 0;
+    if (pInfo->pNext || !pInfo->layout || !BindPointsOf(pInfo->stageFlags, bps, &n))
+    {
+        d->CmdBindDescriptorSets2(cb, pInfo);
+        MarkUntracked(d, cb, "vkCmdBindDescriptorSets2 passed on");
+        return;
+    }
+    for (uint32_t i = 0; i < n; ++i)
+        Hook_CmdBindDescriptorSets(cb, bps[i], pInfo->layout, pInfo->firstSet, pInfo->descriptorSetCount, pInfo->pDescriptorSets,
+                                   pInfo->dynamicOffsetCount, pInfo->pDynamicOffsets);
+}
+
+static VKAPI_ATTR void VKAPI_CALL Hook_CmdPushConstants2(VkCommandBuffer cb, const VkPushConstantsInfo* pInfo)
+{
+    DeviceData* d = FindDevice(cb);
+    if (pInfo->pNext || !pInfo->layout)
+    {
+        d->CmdPushConstants2(cb, pInfo);
+        MarkUntracked(d, cb, "vkCmdPushConstants2 passed on");
+        return;
+    }
+    Hook_CmdPushConstants(cb, pInfo->layout, pInfo->stageFlags, pInfo->offset, pInfo->size, pInfo->pValues);
+}
+
+static VKAPI_ATTR void VKAPI_CALL Hook_CmdPushDescriptorSet2(VkCommandBuffer cb, const VkPushDescriptorSetInfo* pInfo)
+{
+    DeviceData* d = FindDevice(cb);
+    VkPipelineBindPoint bps[3];
+    uint32_t n = 0;
+    if (pInfo->pNext || !pInfo->layout || !d->CmdPushDescriptorSetKHR || !BindPointsOf(pInfo->stageFlags, bps, &n))
+    {
+        d->CmdPushDescriptorSet2(cb, pInfo);
+        MarkUntracked(d, cb, "vkCmdPushDescriptorSet2 passed on");
+        return;
+    }
+    for (uint32_t i = 0; i < n; ++i)
+        Hook_CmdPushDescriptorSetKHR(cb, bps[i], pInfo->layout, pInfo->set, pInfo->descriptorWriteCount, pInfo->pDescriptorWrites);
+}
+
+static VKAPI_ATTR void VKAPI_CALL Hook_CmdPushDescriptorSetWithTemplate2(VkCommandBuffer cb, const VkPushDescriptorSetWithTemplateInfo* pInfo)
+{
+    DeviceData* d = FindDevice(cb);
+    if (pInfo->pNext || !pInfo->layout || !d->CmdPushDescriptorSetWithTemplateKHR)
+    {
+        d->CmdPushDescriptorSetWithTemplate2(cb, pInfo);
+        MarkUntracked(d, cb, "vkCmdPushDescriptorSetWithTemplate2 passed on");
+        return;
+    }
+    Hook_CmdPushDescriptorSetWithTemplateKHR(cb, pInfo->descriptorUpdateTemplate, pInfo->layout, pInfo->set, pInfo->pData);
 }
 
 static VKAPI_ATTR void VKAPI_CALL Hook_CmdSetViewport(VkCommandBuffer cb, uint32_t first, uint32_t count, const VkViewport* p)
@@ -1775,6 +1894,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdBeginConditionalRenderingEXT(VkCommand
     DeviceData* d = FindDevice(cb); CmdState* s = State(d, cb);
     d->CmdBeginConditionalRenderingEXT(cb, p);
     if (s->replaying) return;
+    s->condOpen = true;
     ++d->statCondBegins;
     if (Recording(s)) { ++d->statCondInPass; Rec& r = Push(s, Op::CondBegin); r.h[0] = (uint64_t)p->buffer; r.h[1] = p->offset; r.u[0] = p->flags; }
 }
@@ -1784,6 +1904,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdEndConditionalRenderingEXT(VkCommandBu
     DeviceData* d = FindDevice(cb); CmdState* s = State(d, cb);
     d->CmdEndConditionalRenderingEXT(cb);
     if (s->replaying) return;
+    s->condOpen = false;
     if (Recording(s)) Push(s, Op::CondEnd);
 }
 
@@ -1922,10 +2043,97 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdDrawMeshTasksIndirectCountEXT(
     }
 }
 
+// Frame starts (StereoParams.cpp StereoParamsFlush): the doubled depth images a command buffer clears whole. Lock held:
+// the game's image behind a depth view, when it has a sibling.
+static VkImage DoubledDepthImage(DeviceData* d, VkImageView view)
+{
+    auto vit = d->views.find(view);
+    if (vit == d->views.end()) return VK_NULL_HANDLE;
+    auto iit = d->images.find(vit->second.image);
+    return iit != d->images.end() && iit->second.sibling ? vit->second.image : VK_NULL_HANDLE;
+}
+
+static bool IsDrawOp(Op op);
+
+// draws: the current stereo pass's so far. The ones no event holds yet become one.
+static void NoteDepthDraws(CmdState* s, unsigned draws)
+{
+    if (!s->passDepthImage || draws <= s->passDrawsNoted) return;
+    s->depthEvents.push_back({ (uint64_t)s->passDepthImage, draws - s->passDrawsNoted, false, 0, 0 });
+    s->passDrawsNoted = draws;
+}
+
+static void NoteDepthClear(CmdState* s, VkImage image)
+{
+    if (image) s->depthEvents.push_back({ (uint64_t)image, 0, true, 0, 0 });
+}
+
+static bool IsDepthFormat(VkFormat f)
+{
+    return f == VK_FORMAT_D16_UNORM || f == VK_FORMAT_X8_D24_UNORM_PACK32 || f == VK_FORMAT_D32_SFLOAT ||
+           f == VK_FORMAT_D16_UNORM_S8_UINT || f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_D32_SFLOAT_S8_UINT;
+}
+
+// Lock held: a render pass's one depth attachment in this framebuffer, its view and description; false when it has
+// none, or two (which one the scene used is not known).
+static bool RenderPassDepth(DeviceData* d, VkFramebuffer fb, VkRenderPass rp, VkImageView* view, VkAttachmentDescription* att)
+{
+    auto fit = d->framebuffers.find(fb);
+    auto rit = d->renderPassAtts.find(rp);
+    if (fit == d->framebuffers.end() || rit == d->renderPassAtts.end()) return false;
+    const std::vector<VkAttachmentDescription>& atts = rit->second;
+    uint32_t found = UINT32_MAX;
+    for (uint32_t i = 0; i < atts.size(); ++i)
+    {
+        if (!IsDepthFormat(atts[i].format)) continue;
+        if (found != UINT32_MAX) return false;
+        found = i;
+    }
+    if (found == UINT32_MAX || found >= fit->second.views.size()) return false;
+    *view = fit->second.views[found];
+    *att = atts[found];
+    return true;
+}
+
+void CmdStateDepthEvents(DeviceData* d, uint32_t count, const VkCommandBuffer* cbs, std::vector<DepthEvent>& out)
+{
+    std::shared_lock<std::shared_mutex> g(d->lock);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        auto it = d->cmdStates.find(cbs[i]);
+        if (it == d->cmdStates.end()) continue;
+        for (DepthEvent e : it->second->depthEvents)
+        {
+            auto ii = d->images.find((VkImage)e.image);
+            if (ii != d->images.end()) { e.w = ii->second.ci.extent.width; e.h = ii->second.ci.extent.height; }
+            out.push_back(e);
+        }
+    }
+}
+
 static VKAPI_ATTR void VKAPI_CALL Hook_CmdClearAttachments(VkCommandBuffer cb, uint32_t ac, const VkClearAttachment* pA, uint32_t rc, const VkClearRect* pR)
 {
     DeviceData* d = FindDevice(cb); CmdState* s = State(d, cb);
     d->CmdClearAttachments(cb, ac, pA, rc, pR);
+    // A clear of a stereo pass's whole depth starts what the depth holds (an emulator clears this way, inside its passes).
+    if (s->stereoPass && !s->replaying && s->passDepthImage)
+    {
+        const VkRect2D area = s->dynPass ? s->dynInfo.renderArea : s->passBegin.renderArea;
+        bool depth = false, whole = false;
+        for (uint32_t i = 0; i < ac; ++i) depth |= (pA[i].aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
+        for (uint32_t i = 0; i < rc; ++i)
+            whole |= pR[i].rect.offset.x <= area.offset.x && pR[i].rect.offset.y <= area.offset.y &&
+                     (int64_t)pR[i].rect.offset.x + pR[i].rect.extent.width >= (int64_t)area.offset.x + area.extent.width &&
+                     (int64_t)pR[i].rect.offset.y + pR[i].rect.extent.height >= (int64_t)area.offset.y + area.extent.height;
+        if (depth && whole)
+        {
+            // The draws recorded ahead of it tested against what the depth held before.
+            unsigned draws = 0;
+            for (const Rec& r : s->recs) draws += IsDrawOp(r.op) ? 1 : 0;
+            NoteDepthDraws(s, draws);
+            NoteDepthClear(s, s->passDepthImage);
+        }
+    }
     if (Recording(s) && !s->replaying)
     {
         Rec& r = Push(s, Op::ClearAttachments);
@@ -3427,6 +3635,14 @@ static VKAPI_ATTR void VKAPI_CALL Hook_CmdClearDepthStencilImage(VkCommandBuffer
     VkImage s = VK_NULL_HANDLE;
     { std::shared_lock<std::shared_mutex> g(d->lock); if (ImageIsStereo(d, img, &s)) MarkSiblingWritten(d, img); }
     if (s) d->CmdClearDepthStencilImage(cb, s, l, c, n, r);
+    // Frame starts: a doubled depth image cleared (StereoParamsFlush decides whether it is the scene's).
+    bool depth = false;
+    for (uint32_t i = 0; i < n; ++i) depth |= (r[i].aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
+    if (s && depth)
+    {
+        CmdState* st = State(d, cb);
+        if (!st->secondaryLevel && !st->foreign) NoteDepthClear(st, img);
+    }
 }
 
 // Image barriers on doubled images get a twin for the sibling, so both track one layout; inside a pass (where the
@@ -3541,7 +3757,10 @@ static void BeginPass(DeviceData* d, CmdState* s, const VkRenderPassBeginInfo* p
 {
     s->inPass = true;
     s->stereoPass = false;
+    s->passDepthImage = VK_NULL_HANDLE;
+    s->passDrawsNoted = 0;
     s->passSibling = VK_NULL_HANDLE;
+    s->passGameFb = pInfo->framebuffer;
     s->passAspectOk = true;
     s->mixedCopies.clear();
     // A trip runs outside passes: a buffer met after a pass is no trip's second half.
@@ -3580,6 +3799,17 @@ static void BeginPass(DeviceData* d, CmdState* s, const VkRenderPassBeginInfo* p
     }
     if (!s->passSibling) { ++d->statMonoPasses; return; }
     s->stereoPass = true;
+    {
+        // Frame starts: the pass's doubled depth, cleared at its start or not.
+        std::shared_lock<std::shared_mutex> g(d->lock);
+        VkImageView view;
+        VkAttachmentDescription att;
+        if (RenderPassDepth(d, pInfo->framebuffer, pInfo->renderPass, &view, &att))
+        {
+            s->passDepthImage = DoubledDepthImage(d, view);
+            if (att.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) NoteDepthClear(s, s->passDepthImage);
+        }
+    }
     s->passBegin = *pInfo;
     s->passBegin.pNext = nullptr;
     s->clears.assign(pInfo->pClearValues, pInfo->pClearValues + pInfo->clearValueCount);
@@ -4294,6 +4524,215 @@ static void CopyMixedToSiblings(DeviceData* d, CmdState* s)
     s->mixedCopies.clear();
 }
 
+static bool IsDrawOp(Op op)
+{
+    return (op >= Op::Draw && op <= Op::DrawIndexedIndirectCount) ||
+           (op >= Op::DrawMeshTasks && op <= Op::DrawMeshTasksIndirectCount);
+}
+
+// What a finished stereo pass left in its depth attachment, for the depth source: its draws (those after the last depth
+// clear inside the pass only: what the attachment ends up holding), the viewport depth range most of them used, and
+// the viewport span (left edge and width) most of them used, which the calibration rows need.
+static void ScanPassForDepth(DeviceData* d, CmdState* s, const std::vector<Rec>& recs, const std::vector<uint8_t>& blob, DepthPassInfo& p)
+{
+    struct Range { float mn, mx; uint32_t n; };
+    Range ranges[4] = {}, spans[4] = {};   // spans: (x, width)
+    uint32_t nRanges = 0, nSpans = 0;
+    float curMin = 0.f, curMax = 1.f, curX = 0.f, curW = 0.f;
+    bool cur = false;
+    // The viewport in effect at the pass's start: the core one or the WithCount one, whichever was set last.
+    const GfxState& g0 = s->passStart;
+    uint32_t seq = 0;
+    if (!g0.viewports.empty() && g0.viewportFirst == 0)
+    {
+        const VkViewport& v = g0.viewports[0];
+        curMin = v.minDepth; curMax = v.maxDepth; curX = v.x; curW = v.width; cur = true; seq = g0.viewportSeq;
+    }
+    for (const DynState& e : g0.dyn)
+        if (e.fn == Dyn::ViewportWithCount && e.len >= sizeof(VkViewport) && e.seq > seq)
+        {
+            VkViewport v; memcpy(&v, e.data(), sizeof(v));
+            curMin = v.minDepth; curMax = v.maxDepth; curX = v.x; curW = v.width; cur = true; seq = e.seq;
+        }
+    uint32_t draws = 0;
+    auto note = [&](uint32_t n)
+    {
+        draws += n;
+        if (!cur) return;
+        uint32_t i = 0;
+        while (i < nSpans && !(spans[i].mn == curX && spans[i].mx == curW)) ++i;
+        if (i < nSpans) spans[i].n += n;
+        else if (nSpans < 4) spans[nSpans++] = { curX, curW, n };
+        for (i = 0; i < nRanges; ++i)
+            if (ranges[i].mn == curMin && ranges[i].mx == curMax) { ranges[i].n += n; return; }
+        if (nRanges < 4) ranges[nRanges++] = { curMin, curMax, n };
+    };
+    auto scan = [&](const std::vector<Rec>& rs, const std::vector<uint8_t>& bl, auto& self) -> void
+    {
+        for (const Rec& r : rs)
+        {
+            const uint8_t* data = bl.data() + r.dataOff;
+            if ((r.op == Op::Viewport && r.u[0] == 0 && r.dataLen >= sizeof(VkViewport)) ||
+                (r.op == Op::DynState && (Dyn)r.u[0] == Dyn::ViewportWithCount && r.dataLen >= sizeof(VkViewport)))
+            {
+                VkViewport v; memcpy(&v, data, sizeof(v));
+                curMin = v.minDepth; curMax = v.maxDepth; curX = v.x; curW = v.width; cur = true;
+            }
+            else if (r.op == Op::ClearAttachments && r.dataLen >= r.u[0] * sizeof(VkClearAttachment))
+            {
+                // A depth clear inside the pass (a first-person weapon drawn over a cleared depth): only the draws after
+                // it shaped what the attachment holds at the end.
+                const VkClearAttachment* a = (const VkClearAttachment*)data;
+                for (uint32_t i = 0; i < r.u[0]; ++i)
+                    if (a[i].aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) { draws = 0; nRanges = nSpans = 0; break; }
+            }
+            else if (IsDrawOp(r.op)) note(1);
+            else if (r.op == Op::Execute && r.dataLen >= r.u[0] * sizeof(VkCommandBuffer))
+            {
+                // Secondaries record always; their draws are this pass's.
+                const VkCommandBuffer* cbs = (const VkCommandBuffer*)data;
+                for (uint32_t i = 0; i < r.u[0]; ++i)
+                {
+                    const CmdState* sec = nullptr;
+                    {
+                        std::shared_lock<std::shared_mutex> g(d->lock);
+                        auto it = d->cmdStates.find(cbs[i]);
+                        if (it != d->cmdStates.end()) sec = it->second;
+                    }
+                    if (sec && sec != s) self(sec->recs, sec->blob, self);
+                }
+            }
+        }
+    };
+    scan(recs, blob, scan);
+    p.draws = draws;
+    p.minDepth = 0.f; p.maxDepth = 1.f; p.vpX = 0.f; p.vpWidth = 0.f; p.rangeKnown = false;
+    const Range* best = nullptr;
+    for (uint32_t i = 0; i < nRanges; ++i) if (!best || ranges[i].n > best->n) best = &ranges[i];
+    if (best) { p.minDepth = best->mn; p.maxDepth = best->mx; p.rangeKnown = true; }
+    best = nullptr;
+    for (uint32_t i = 0; i < nSpans; ++i) if (!best || spans[i].n > best->n) best = &spans[i];
+    if (best) { p.vpX = best->mn; p.vpWidth = best->mx; }
+}
+
+// What rules the reduction's dispatch out of this command buffer, or null. Its binds and pushes are put back only from
+// the kept state, so that state must be all the game set: nothing passed on untracked, no push-constant range dropped,
+// every bound compute set's dynamic offsets known. Under the game's conditional rendering the dispatch could be
+// skipped and the slot read as this frame's.
+static const char* DepthStateRefusal(const CmdState* s)
+{
+    if (s->untracked) return s->untracked;
+    if (s->condOpen) return "conditional rendering active";
+    for (uint32_t i = 0; i < 32; ++i)
+        if (s->compSets[i].set && !s->compSets[i].dynKnown) return "a compute set's dynamic offsets unknown";
+    return nullptr;
+}
+
+// A stereo pass of a primary command buffer has ended and its right eye been replayed: if the depth source wants this
+// pass's depth it records the reduction here. That dispatch binds its own compute pipeline, set 0 and push constants;
+// after it the game's compute pipeline is bound again, its compute sets and pushed sets bound and pushed again in the
+// order it last bound each slot, and every push-constant range it has written pushed again in the order it wrote them,
+// so the game continues from its own state. DepthStateRefusal names when that could not be exact; then nothing is
+// recorded.
+// Not with descriptor buffers (a set bound to the compute point would replace the game's buffer bindings, which are
+// not tracked) nor with compute shader objects (the pipeline bound for the reduction would unbind them): there the
+// correlator stays the source.
+static void DepthAtPassEnd(DeviceData* d, CmdState* s, bool dyn, const std::vector<Rec>& recs, const std::vector<uint8_t>& blob)
+{
+    if (s->secondaryLevel || s->foreign || t_foreignCalls || d->descriptorBuffers) return;
+    {
+        std::shared_lock<std::shared_mutex> g(d->lock);
+        if (!d->shaderObjects.empty()) return;
+    }
+    DepthPassInfo p = {};
+    if (dyn)
+    {
+        if (!s->dynHasDepth || !s->dynGameDepthView) return;
+        p.view = s->dynGameDepthView;
+        p.layout = s->dynGameDepthLayout;
+        p.stencilLayout = s->dynGameStencilLayout;
+        p.store = s->dynGameDepthStore == VK_ATTACHMENT_STORE_OP_STORE;
+        p.area = s->dynInfo.renderArea;
+    }
+    else
+    {
+        std::shared_lock<std::shared_mutex> g(d->lock);
+        VkAttachmentDescription att;
+        if (!RenderPassDepth(d, s->passGameFb, s->passBegin.renderPass, &p.view, &att)) return;
+        p.layout = att.finalLayout;
+        p.stencilLayout = d->separateStencilPasses.count(s->passBegin.renderPass) ? VK_IMAGE_LAYOUT_UNDEFINED : att.finalLayout;
+        p.store = att.storeOp == VK_ATTACHMENT_STORE_OP_STORE;
+        p.area = s->passBegin.renderArea;
+    }
+    ScanPassForDepth(d, s, recs, blob, p);
+    p.stateRefusal = DepthStateRefusal(s);
+    DepthRecord rec;
+    if (!DepthSourcePassEnd(d, s->cb, p, &rec)) return;
+    s->depthRecs.push_back(rec);
+    const VkCommandBuffer cb = s->cb;
+    if (s->compPipeline) d->CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->compPipeline);
+    uint32_t order[32], n = 0;
+    for (uint32_t i = 0; i < 32; ++i)
+        if ((s->compSets[i].set && s->compSets[i].layout) || !s->compPushes[i].empty()) order[n++] = i;
+    std::sort(order, order + n, [s](uint32_t a, uint32_t b) { return s->compSeq[a] < s->compSeq[b]; });
+    for (uint32_t k = 0; k < n; ++k)
+    {
+        const uint32_t i = order[k];
+        const SetBind& b = s->compSets[i];
+        if (b.set && b.layout)
+            d->CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, b.layout, i, 1, &b.set,
+                                     (uint32_t)b.dyn.size(), b.dyn.empty() ? nullptr : b.dyn.data());
+        else
+            IssuePushes(d, cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->compPushLayout[i], i, s->compPushes[i], false);
+    }
+    std::vector<const PushRange*> pushes;
+    pushes.reserve(s->gfx.pushes.size());
+    for (const PushRange& r : s->gfx.pushes) pushes.push_back(&r);
+    std::sort(pushes.begin(), pushes.end(), [](const PushRange* a, const PushRange* b) { return a->seq < b->seq; });
+    for (const PushRange* r : pushes) d->CmdPushConstants(cb, r->layout, r->stages, r->offset, r->size, r->data);
+}
+
+// Lock NOT held. Before the driver's submit: the command buffers are executable and the game may not reset or re-record
+// them until that call returns, and a successful one may complete (and be reset by another thread waiting on its
+// fence) before the hook resumes. The records stay with the command buffer, marked, so a second submit of it is
+// recognised; depthRecsMu serialises the marking against a simultaneous-use buffer submitted on two queues at once.
+static std::mutex& DepthRecsMu() { static std::mutex m; return m; }
+
+void CmdStateTakeDepthRecords(DeviceData* d, uint32_t count, const VkCommandBuffer* cbs, std::vector<DepthRecord>& out)
+{
+    std::shared_lock<std::shared_mutex> g(d->lock);
+    std::lock_guard<std::mutex> gm(DepthRecsMu());
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        auto it = d->cmdStates.find(cbs[i]);
+        if (it == d->cmdStates.end()) continue;
+        for (DepthRecord& r : it->second->depthRecs)
+        {
+            out.push_back(r);
+            if (!r.submitted) { r.submitted = true; d->depthRecordsOpen.fetch_sub(1, std::memory_order_relaxed); }
+        }
+    }
+}
+
+// The driver's submit failed: nothing of it runs, and the game cannot have touched these command buffers before the
+// hook returns. The records CmdStateTakeDepthRecords marked (those `taken` holds as not yet submitted) are open again.
+void CmdStateReturnDepthRecords(DeviceData* d, uint32_t count, const VkCommandBuffer* cbs, const std::vector<DepthRecord>& taken)
+{
+    std::shared_lock<std::shared_mutex> g(d->lock);
+    std::lock_guard<std::mutex> gm(DepthRecsMu());
+    size_t t = 0;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        auto it = d->cmdStates.find(cbs[i]);
+        if (it == d->cmdStates.end()) continue;
+        for (DepthRecord& r : it->second->depthRecs)
+        {
+            if (t >= taken.size()) return;
+            if (!taken[t++].submitted && r.submitted) { r.submitted = false; d->depthRecordsOpen.fetch_add(1, std::memory_order_relaxed); }
+        }
+    }
+}
+
 static void EndPass(DeviceData* d, CmdState* s)
 {
     const bool dyn = s->dynPass;
@@ -4350,6 +4789,35 @@ static void EndPass(DeviceData* d, CmdState* s)
     // Put the left-eye bindings back so the game continues from its own state.
     s->gfx = after;
     Reestablish(d, s, after);
+    // Frame starts: which doubled depth holds the scene (the most stereo draws in a present).
+    if (s->passDepthImage)
+    {
+        // Secondaries record always; their draws are this pass's.
+        unsigned draws = 0;
+        auto count = [&](const std::vector<Rec>& rs, const std::vector<uint8_t>& bl, auto& self) -> void
+        {
+            for (const Rec& r : rs)
+            {
+                if (IsDrawOp(r.op)) { ++draws; continue; }
+                if (r.op != Op::Execute || r.dataLen < r.u[0] * sizeof(VkCommandBuffer)) continue;
+                const VkCommandBuffer* cbs = (const VkCommandBuffer*)(bl.data() + r.dataOff);
+                for (uint32_t i = 0; i < r.u[0]; ++i)
+                {
+                    const CmdState* sec = nullptr;
+                    {
+                        std::shared_lock<std::shared_mutex> g(d->lock);
+                        auto it = d->cmdStates.find(cbs[i]);
+                        if (it != d->cmdStates.end()) sec = it->second;
+                    }
+                    if (sec && sec != s) self(sec->recs, sec->blob, self);
+                }
+            }
+        };
+        count(recs, blob, count);
+        if (draws) StereoNoteSceneDraws(d, s->passDepthImage, draws);
+        NoteDepthDraws(s, draws);
+    }
+    if (d->depthWanted.load(std::memory_order_relaxed)) DepthAtPassEnd(d, s, dyn, recs, blob);
 }
 
 static VKAPI_ATTR void VKAPI_CALL Hook_CmdEndRenderPass(VkCommandBuffer cb)
@@ -4375,6 +4843,8 @@ static void BeginDynamicPass(DeviceData* d, CmdState* s, const VkRenderingInfo* 
     s->inPass = true;
     s->dynPass = true;
     s->stereoPass = false;
+    s->passDepthImage = VK_NULL_HANDLE;
+    s->passDrawsNoted = 0;
     s->passSibling = VK_NULL_HANDLE;
     s->passAspectOk = true;
     s->passW = s->passH = 0;
@@ -4389,6 +4859,10 @@ static void BeginDynamicPass(DeviceData* d, CmdState* s, const VkRenderingInfo* 
     s->dynHasStencil = p->pStencilAttachment != nullptr;
     s->dynDepth = s->dynHasDepth ? *p->pDepthAttachment : VkRenderingAttachmentInfo{};
     s->dynStencil = s->dynHasStencil ? *p->pStencilAttachment : VkRenderingAttachmentInfo{};
+    s->dynGameDepthView = s->dynDepth.imageView;
+    s->dynGameDepthLayout = s->dynDepth.imageLayout;
+    s->dynGameDepthStore = s->dynDepth.storeOp;
+    s->dynGameStencilLayout = s->dynHasStencil && s->dynStencil.imageView ? s->dynStencil.imageLayout : s->dynDepth.imageLayout;
     bool any = false, chained = p->pNext != nullptr;
     uint32_t missing = 0, att = 0;
     std::vector<VkImage> doubled;
@@ -4461,6 +4935,13 @@ static void BeginDynamicPass(DeviceData* d, CmdState* s, const VkRenderingInfo* 
     }
     NotePassAspect(d, s);
     s->stereoPass = true;
+    if (s->dynHasDepth && s->dynGameDepthView)
+    {
+        // Frame starts: the pass's doubled depth, cleared at its start or not.
+        std::shared_lock<std::shared_mutex> g(d->lock);
+        s->passDepthImage = DoubledDepthImage(d, s->dynGameDepthView);
+        if (p->pDepthAttachment->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) NoteDepthClear(s, s->passDepthImage);
+    }
     s->dynInfo = *p;
     s->dynInfo.pNext = nullptr;
     s->dynInfo.flags &= ~VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;   // the replay inlines secondaries
@@ -4523,6 +5004,9 @@ const HookEntry g_commandHooks[] = {
     WIZ3D_HOOK(CmdPushDescriptorSetKHR), WIZ3D_HOOK(CmdPushDescriptorSetWithTemplateKHR),
     { "vkCmdPushDescriptorSet", (PFN_vkVoidFunction)&Hook_CmdPushDescriptorSetKHR },
     { "vkCmdPushDescriptorSetWithTemplate", (PFN_vkVoidFunction)&Hook_CmdPushDescriptorSetWithTemplateKHR },
+    // maintenance6 (the KHR names reach these through LookupDeviceHook).
+    WIZ3D_HOOK(CmdBindDescriptorSets2), WIZ3D_HOOK(CmdPushConstants2),
+    WIZ3D_HOOK(CmdPushDescriptorSet2), WIZ3D_HOOK(CmdPushDescriptorSetWithTemplate2),
     // LookupDeviceHook strips a trailing KHR, not EXT, and hosts may resolve the EXT name.
     { "vkCmdBindVertexBuffers2EXT", (PFN_vkVoidFunction)&Hook_CmdBindVertexBuffers2 },
     { nullptr, nullptr },

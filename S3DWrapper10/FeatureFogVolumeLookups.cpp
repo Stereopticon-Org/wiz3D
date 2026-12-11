@@ -63,22 +63,21 @@ public:
         const std::vector<int>* a = nullptr;
         for (const auto& f : ps->featureOffsets) if (f.first == kKey) a = &f.second;
         if (!a || a->size() < (size_t)kFogLookupInts) return;
-        const float eyeShift = wiz3D_GetEffectiveEyeShift() * ctx.EyeShiftSign();
-        const float p00 = ctx.CameraP00() > 0.f ? ctx.CameraP00() : stereo::SceneP00();
-        if (eyeShift == 0.f) return;
+        const float b = ctx.DrawEyeSep(false);
+        if (b == 0.f) return;
         D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
         UINT n = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
         if (ctx.Recording()) n = ctx.GameViewports(vp);
         else ctx.Real()->RSGetViewports(&n, vp);
-        if (!(p00 > 0.f) || !n || !(vp[0].Width > 0.f)) { ++m_noCamera; return; }
+        if (!n || !(vp[0].Width > 0.f)) { ++m_noCamera; return; }
         std::vector<FogLookup> lookups;
         for (size_t i = 0; i + kFogLookupInts <= a->size(); i += kFogLookupInts)
         {
             const int* f = a->data() + i;
             lookups.push_back({ f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9] });
         }
-        const float b = eyeShift * p00;
-        const float k[4] = { 0.5f * b, stereo::Convergence(), 0.5f * b * vp[0].Width, 0.f };
+        // The left eye's position of a right pixel: the clip separation b = e and convergence, in UV and in pixels.
+        const float k[4] = { 0.5f * b, ctx.DrawConvergence(false), 0.5f * b * vp[0].Width, 0.f };
         if (ctx.BindPixelTwin(Context11Proxy::kTwinFogVolume, FogLookupPlan(lookups), k, 4)) ++m_twinDraws;
         else ++m_refused;
     }

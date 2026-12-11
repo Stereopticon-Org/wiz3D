@@ -17,29 +17,36 @@ HRESULT StereoAPI::GetDriverVersion(DWORD* pMajor, DWORD* pMinor, DWORD* pBuild,
 	return S_OK;
 }
 
+// Separation and convergence are the clip-space pair: separation the game's, as a fraction of the screen width
+// (GetMin/MaxSeparation; a magnitude, rendered with the active preset's convergence's sign), convergence the active
+// preset's zero-parallax distance (GetMin/MaxConvergence bound its magnitude).
 float StereoAPI::GetSeparation()
 {
-	DEBUG_TRACE3(__FUNCTIONW__ L"()=%f\n", gInfo.Input.GetActivePreset()->StereoBase);
-	return gInfo.Input.GetActivePreset()->StereoBase;
+	DEBUG_TRACE3(__FUNCTIONW__ L"()=%f\n", gInfo.Input.Separation);
+	return gInfo.Input.Separation;
 }
 
 HRESULT StereoAPI::SetSeparation(float Value)
 {
 	DEBUG_TRACE3(__FUNCTIONW__ L"(%f)\n", Value);
-	gInfo.Input.GetActivePreset()->StereoBase = Value;
+	if (!(Value >= 0.f) || Value > MAX_SEPARATION)
+		return E_INVALIDARG;
+	gInfo.Input.Separation = Value;
 	return S_OK;
 }
 
 float StereoAPI::GetConvergence()
 {
-	DEBUG_TRACE3(__FUNCTIONW__ L"()=%f\n", gInfo.Input.GetActivePreset()->One_div_ZPS);
-	return gInfo.Input.GetActivePreset()->One_div_ZPS;
+	DEBUG_TRACE3(__FUNCTIONW__ L"()=%f\n", gInfo.Input.GetActivePreset()->Convergence);
+	return gInfo.Input.GetActivePreset()->Convergence;
 }
 
 HRESULT StereoAPI::SetConvergence(float Value)
 {
 	DEBUG_TRACE3(__FUNCTIONW__ L"(%f)\n", Value);
-	gInfo.Input.GetActivePreset()->One_div_ZPS = Value;
+	if (!_finite(Value) || fabsf(Value) < MIN_CONVERGENCE || fabsf(Value) > MAX_CONVERGENCE)
+		return E_INVALIDARG;
+	gInfo.Input.GetActivePreset()->Convergence = Value;
 	return S_OK;
 }
 
@@ -71,16 +78,21 @@ HRESULT StereoAPI::SetLaserSight(bool Value)
 	return S_OK;
 }
 
+// Autofocus is one of the active preset's depth-assist modes. Switching it off selects auto-convergence, the default.
 bool StereoAPI::IsAutoFocusOn()
 {
 	DEBUG_TRACE3(__FUNCTIONW__ L"()\n");
-	return gInfo.Input.GetActivePreset()->AutoFocusEnable;
+	return gInfo.Input.GetActivePreset()->DepthAssist == DEPTH_ASSIST_AUTOFOCUS;
 }
 
 HRESULT StereoAPI::SetAutoFocus(bool Value)
 {
 	DEBUG_TRACE3(__FUNCTIONW__ L"(%d)\n", Value);
-	gInfo.Input.GetActivePreset()->AutoFocusEnable = Value;
+	CameraPreset* p = gInfo.Input.GetActivePreset();
+	if (Value)
+		p->DepthAssist = DEPTH_ASSIST_AUTOFOCUS;
+	else if (p->DepthAssist == DEPTH_ASSIST_AUTOFOCUS)
+		p->DepthAssist = DEPTH_ASSIST_AUTOCONVERGENCE;
 	return S_OK;
 }
 
@@ -131,20 +143,20 @@ float StereoAPI::GetMinSeparation()
 
 float StereoAPI::GetMaxSeparation()
 {
-	DEBUG_TRACE3(__FUNCTIONW__ L"()=%f\n", MAX_STEREOBASE);
-	return MAX_STEREOBASE;
+	DEBUG_TRACE3(__FUNCTIONW__ L"()=%f\n", MAX_SEPARATION);
+	return MAX_SEPARATION;
 }
 
 float StereoAPI::GetMinConvergence()
 {
-	DEBUG_TRACE3(__FUNCTIONW__ L"()=%f\n",MIN_ONE_DIV_ZPS);
-	return MIN_ONE_DIV_ZPS;
+	DEBUG_TRACE3(__FUNCTIONW__ L"()=%f\n",MIN_CONVERGENCE);
+	return MIN_CONVERGENCE;
 }
 
 float StereoAPI::GetMaxConvergence()
 {
-	DEBUG_TRACE3(__FUNCTIONW__ L"()=%f\n",MAX_ONE_DIV_ZPS);
-	return MAX_ONE_DIV_ZPS;
+	DEBUG_TRACE3(__FUNCTIONW__ L"()=%f\n",MAX_CONVERGENCE);
+	return MAX_CONVERGENCE;
 }
 
 int StereoAPI::GetPresetsCount()

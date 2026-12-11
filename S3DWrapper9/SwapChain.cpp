@@ -113,22 +113,23 @@ HRESULT CSwapChain::InitializeMode( D3DSURFACE_DESC &RenderTargetDesc )
 		D3DSURFACE_DESC DepthStencilDesc;
 		ZeroMemory( &DepthStencilDesc, sizeof(DepthStencilDesc) );
 		NSCALL(m_pPrimaryDepthStencil->GetDesc( &DepthStencilDesc ));;
-		if (!gInfo.MonoDepthStencilTextures && !bAAMode && 
-			(GINFO_REPLACEDSSURFACES || (gInfo.ExtractDepthBuffer && (gInfo.ModeObtainingDepthBuffer == 0))))
+		// A sampleable depth texture pair in place of the auto depth-stencil, always tried: for depth assist (whether it
+		// is on yet or not), the legacy extract path and the debug replacement alike; the device's own surface when it
+		// cannot be made (MayUseDepthSource: multisampled, format, the profile's DepthAssistDepthBuffer off).
+		bool bReplaced = false;
 		{
-			CComPtr<IDirect3DTexture9> pTex;
-			NSCALL(GetBaseDevice()->CreateTexture(m_BackBufferSizeBeforeScaling.cx, m_BackBufferSizeBeforeScaling.cy, 1, D3DUSAGE_DEPTHSTENCIL, 
-				GetBaseDevice()->GetDepthTextureFormat(DepthStencilDesc.Format), D3DPOOL_DEFAULT, &pTex, NULL )); // use internal method
-			if (SUCCEEDED(hResult))
+			CComPtr<IDirect3DSurface9> pDepthSource;
+			if (SUCCEEDED(GetBaseDevice()->CreateDepthSourceSurface(m_BackBufferSizeBeforeScaling.cx, m_BackBufferSizeBeforeScaling.cy,
+				DepthStencilDesc.Format, m_MultiSampleType, &pDepthSource)))
 			{
-				m_pPrimaryDepthStencil.Release();
-				m_pPrimaryDepthStencil = m_pMainDepthStencilSurface;
+				m_pPrimaryDepthStencil = pDepthSource;
+				bReplaced = true;
 				DEBUG_TRACE1(_T("\tReplaced DS surface by texture\n"));
 
 				INC_DEBUG_COUNTER(GetBaseDevice()->m_nDepthStencilSurfacesStereoSize, GetSurfaceSize(m_pPrimaryDepthStencil));
 			}
-		} 
-		else 
+		}
+		if (!bReplaced)
 		{
 			if (bAAMode)
 			{
@@ -157,7 +158,7 @@ HRESULT CSwapChain::InitializeMode( D3DSURFACE_DESC &RenderTargetDesc )
 		BBRightSize = m_BackBufferSizeBeforeScaling;
 		if (gInfo.EnableAA)
 			GetRendD3D9Device()->ChangeSizeOfRightRTWithAA(BBRightSize.cx, BBRightSize.cy);
-		if (!(GINFO_REPLACEDSSURFACES || gInfo.ExtractDepthBuffer))
+		if (!bReplaced)
 		{
 			NSCALL_TRACE_RES(GetD3D9Device().CreateDepthStencilSurface(
 				BBRightSize.cx, BBRightSize.cy, DepthStencilDesc.Format, 
@@ -186,6 +187,7 @@ HRESULT CSwapChain::InitializeMode( D3DSURFACE_DESC &RenderTargetDesc )
 			SetObjectName(m_pSecondaryDepthStencil, buffer);
 		}
 		GetBaseDevice()->m_DepthStencil.Init(m_pPrimaryDepthStencil, m_pSecondaryDepthStencil);
+		GetBaseDevice()->OnDepthStencilBound();
 	}
 
 	return hResult;

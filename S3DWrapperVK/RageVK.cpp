@@ -195,7 +195,7 @@ static bool RagePatchFragment(const uint32_t* code, size_t words, uint32_t crc, 
         unsigned dirs = 0, prods = 0;
         if (view)
         {
-            if (PatchViewRayFS(c, w, kStereoSet, (uint32_t)rg.viewRay, (uint32_t)rg.viewRayUv, (uint32_t)rg.cameraBinding, (uint32_t)rg.projection, a, &dirs)) { c = a.data(); w = a.size(); }
+            if (PatchViewRayFS(c, w, kStereoSet, (uint32_t)rg.viewRay, (uint32_t)rg.viewRayUv, (uint32_t)rg.cameraBinding, a, &dirs)) { c = a.data(); w = a.size(); }
             else Log("[rage] FS %08X lighting: its view direction was not found\n", crc);
         }
         if (pos)

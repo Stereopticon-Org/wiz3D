@@ -9,8 +9,8 @@
 //   - CreateDevice adds VK_EXT_memory_budget when available (issue #56)
 //   - CreateSwapchainKHR adds the layer's SwapchainInfo + spins up OSD /
 //     compute composite pipelines
-//   - a few Present calls run OSD, autofocus-correlator skip (since
-//     AutoFocusEnable is off by default), mirror sibling images, etc.
+//   - a few Present calls run OSD, the image correlator (the presets'
+//     DepthAssist defaults to auto-convergence), mirror sibling images, etc.
 //
 // We don't verify pixel content; we rely on the layer's own log. After
 // the run the user greps wiz3D_Logs\\S3DWrapperVK.log for the usual

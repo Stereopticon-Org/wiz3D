@@ -951,7 +951,6 @@ STDMETHODIMP CBaseStereoRenderer::StateBlock_Apply(IDirect3DStateBlock9* pBlock)
 	m_Direct3DDevice.GetRenderState(D3DRS_SCISSORTESTENABLE, &m_dwScissorTestEnable);
 
 	m_Direct3DDevice.GetViewport(&m_ViewPort);
-	CheckViewportZRange();
 	m_Direct3DDevice.GetScissorRect(&m_ScissorRect);
 
 	return hResult;
@@ -995,7 +994,6 @@ STDMETHODIMP CBaseStereoRenderer::SetViewport(CONST D3DVIEWPORT9* pViewport)
 			m_bFullSizeViewport = TRUE;
 		else
 			m_bFullSizeViewport = FALSE;
-		CheckViewportZRange();
 	}
 	else
 		hResult = m_Direct3DDevice.SetViewport(pViewport);

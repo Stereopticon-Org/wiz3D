@@ -89,7 +89,6 @@ public:
 
 	OutputMethod*					m_pOutputMethod;
 
-	AutoFocus						m_AutoFocus;
 	DX9LaserSight					m_LaserSight;
 	D3DGAMMARAMP					m_GlobalGammaRamp;	// always keep actual ramp for ScreenSaving 
 #ifndef DISABLE_WIZARD
@@ -393,10 +392,8 @@ protected:
 	D3DXMATRIX						m_OldShaderMatrix;	// cached shader matrices 
 	bool							m_bOldShaderPerspectiveMatrix; 
 	bool							m_bOldShaderOnlyProjectionMatrix; 
-	bool							m_bOldShaderInverseZ; 
-	FLOAT							m_OldMinZ; 
-	FLOAT							m_OldMaxZ; 
-	bool                            m_bInverseZ; 
+	bool							m_bOldShaderInverseZ;
+	bool                            m_bInverseZ;
 	bool                            m_bOnlyProjectionMatrix; 
 	PIPELINE						m_Pipeline;
 	bool                            m_bRenderInStereo; 
@@ -498,8 +495,8 @@ protected:
 
 
 	void            UpdateProjectionMatrix(bool bOnlyFP = false);
-	__forceinline void		CalculateMatrix( VIEWINDEX viewIndex, const D3DXMATRIX* pStereoProjMatrix, const D3DXMATRIX* pInvProjection );
-	__forceinline void		CalculateFPMatrix( VIEWINDEX viewIndex, const D3DXMATRIX* pProjMatrix, bool bRightHanded );
+	__forceinline void		CalculateMatrix( VIEWINDEX viewIndex, const D3DXMATRIX* pDriverProjMatrix, const D3DXMATRIX* pInvProjection );
+	__forceinline void		CalculateFPMatrix( VIEWINDEX viewIndex, const D3DXMATRIX* pProjMatrix );
 	void			UpdateRHWMatrix();
 	__forceinline void		CalculateRHWMatrix( VIEWINDEX viewIndex, const D3DXMATRIX* pViewPortMatrix, const D3DXMATRIX* pInvViewPortMatrix );
 	bool			CheckVSMatrices();
@@ -530,7 +527,30 @@ protected:
 	// profile's m_Multiplier / m_ConvergenceShift.
 	bool			TextureMatchesWhenFilter(const class ShaderProfileData& p);
 	void			CheckMeshMultiplier();
-	void			CheckViewportZRange();
+	// The current draw's convergence minus m_StereoConvergence, from its per-shader convergence shift.
+	float			GetShaderConvergenceDelta() const;
+	// Depth assist (BaseStereoRenderer_DepthAssist.cpp). Once per Present: takes the newest sample (the depth readback,
+	// else the colour correlator), runs auto-convergence, autofocus and the aim depth, and publishes the convergence.
+	void			UpdateDepthAssist(CBaseSwapChain* pSwapChain);
+	// At the top of Present, before anything else touches the device: closes the open pass and sends this frame's grid
+	// on its way to the CPU.
+	void			FinishDepthFrame(CBaseSwapChain* pSwapChain);
+	bool			HarvestDepthGrid();
+	void			CountDepthPassDraw();
+	void			EndDepthPass();
+	bool			MakeDepthSnapshot(const DepthPassStats& pass, DepthSnapshot9& snapshot);
+	bool			ReduceDepthPass(IDirect3DSurface9* pSurf, const DepthSourceTag& tag, const DepthSnapshot9& snapshot);
+	bool			EnsureDepthGridResources(const DepthSourceTag& tag);
+	void			DrawDepthGridPass(int outWidth, int outHeight, float x0, float y0, float width, float height,
+						float texWidth, float texHeight);
+	void			ReleaseDepthReadback();
+	bool			EnsureDepthCopyResources(bool bRawz, UINT width, UINT height);
+	bool			CopyDepthByDraw(IDirect3DSurface9* pSourceSurface, const DepthSourceTag& srcTag,
+						IDirect3DSurface9* pDestSurface, UINT destWidth, UINT destHeight);
+	void			UnhookDepthSource();
+	void			DrawLaserSight(CBaseSwapChain* pSwapChain, bool bStereoOn, bool bWideSBS);
+	void			FormatDepthAssistDebug(CBaseSwapChain* pSwapChain, char* text, size_t size);
+	DepthReadback9	m_DepthReadback;
 
 	bool            IsStereoRenderTargetSurface( UINT Width, UINT Height );
 	bool            IsStereoDepthStencilSurface( UINT Width, UINT Height );
@@ -628,6 +648,38 @@ public:
 	bool						m_bFullSizeViewport;
 	bool						m_bFullSizeScissorRect;
 	DataInput					m_Input;
+	// The stereo controls this frame renders with, taken with m_Input at Present (and at StartEngine).
+	wiz3d::stereo::StereoFrame	m_StereoFrame;
+	// The convergence the stereo terms in m_StereoCamera were built with.
+	FLOAT						m_StereoConvergence;
+
+	// The scene's depth for depth assist: a depth-stencil surface of the presented size is created as a sampleable
+	// depth texture (INTZ, DF24, DF16 or RAWZ) in its place, so the left eye's depth can be reduced and read back.
+	// MayUseDepthSource is the one decision whether this device's depth may be used that way; the profile's
+	// DepthAssistDepthBuffer (read before the device exists) is its off switch.
+	bool						MayUseDepthSource(D3DFORMAT Format, D3DMULTISAMPLE_TYPE MultiSample,
+									D3DFORMAT* pTextureFormat, int* pStatus);
+	// Every eligible surface is made a stand-in, whether or not depth assist is on yet, so turning it on mid-game finds
+	// one; all per-frame work waits until it is on.
+	bool						IsPresentedDepthSize(UINT Width, UINT Height);
+	// The stand-in for a Width x Height depth-stencil surface of Format, tagged (DepthSourceTag) and stereo the way this
+	// renderer makes depth textures. Fails, creating nothing, when MayUseDepthSource refuses or the texture does not
+	// come out stereo; the caller then creates the surface it would have created. Not for a shared (D3D9Ex) surface.
+	HRESULT						CreateDepthSourceSurface(UINT Width, UINT Height, D3DFORMAT Format,
+									D3DMULTISAMPLE_TYPE MultiSample, IDirect3DSurface9** ppSurface);
+	// Set around CreateDepthSourceSurface's CreateTexture: the wide target then makes no narrow per-eye twins.
+	bool						m_bDepthSourceNoTwins;
+	// A sampleable depth texture the game creates itself (a 3D Vision era game samples its depth from one, which the
+	// stand-in path for depth-stencil surfaces never sees) is read by depth assist as a stand-in is. Set while
+	// CreateDepthSourceSurface makes a stand-in through CreateTexture, which its creator tags.
+	bool						m_bCreatingDepthSource;
+	void						TagGameDepthTexture(IDirect3DTexture9* pTex, UINT Width, UINT Height, D3DFORMAT Format);
+	// After m_DepthStencil changes, and on Clear(ZBUFFER) before the clear.
+	void						OnDepthStencilBound();
+	void						OnDepthClear(float Z);
+	// StretchRect with a stand-in as the source or the destination, for both renderers: false when neither is one.
+	bool						StretchRectDepthSource(IDirect3DSurface9* pSourceSurface, CONST RECT* pSourceRect,
+									IDirect3DSurface9* pDestSurface, CONST RECT* pDestRect, HRESULT& hResult);
 
 	/*** IUnknown methods ***/
 	STDMETHOD_(ULONG,Release)(THIS);

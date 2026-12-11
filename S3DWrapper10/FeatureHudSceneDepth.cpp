@@ -20,38 +20,13 @@
 #include "Device11Proxy.h"
 #include "Buffer11Proxy.h"
 #include "ShaderAnalyzer11.h"
+#include "SceneDepth11.h"     // the core's scene-depth copy, DepthViewFormat, DepthTypeless
 #include "AdapterFunctions.h"   // DDILog
 
 namespace wiz3d
 {
 namespace
 {
-
-// The shader view of a depth target's typeless format; UNKNOWN = not readable.
-DXGI_FORMAT DepthViewFormat(DXGI_FORMAT f)
-{
-    switch (f)
-    {
-    case DXGI_FORMAT_R24G8_TYPELESS:    return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
-    case DXGI_FORMAT_R32_TYPELESS:      return DXGI_FORMAT_R32_FLOAT;
-    case DXGI_FORMAT_R16_TYPELESS:      return DXGI_FORMAT_R16_UNORM;
-    case DXGI_FORMAT_R32G8X24_TYPELESS: return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
-    default:                            return DXGI_FORMAT_UNKNOWN;
-    }
-}
-
-// DepthCopy="any": a typed depth format's typeless family, which a copy of it can be made in and read from.
-DXGI_FORMAT DepthTypeless(DXGI_FORMAT f)
-{
-    switch (f)
-    {
-    case DXGI_FORMAT_D24_UNORM_S8_UINT:    return DXGI_FORMAT_R24G8_TYPELESS;
-    case DXGI_FORMAT_D32_FLOAT:            return DXGI_FORMAT_R32_TYPELESS;
-    case DXGI_FORMAT_D16_UNORM:            return DXGI_FORMAT_R16_TYPELESS;
-    case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return DXGI_FORMAT_R32G8X24_TYPELESS;
-    default:                               return f;
-    }
-}
 
 const char* const kHudTag = "wiz3D.hud";   // ShaderAnalysis11Result::tags: a vertex shader declaring a HudConstants cbuffer
 const char* const kAnchorTag = "wiz3D.anchor ";   // + "slot offset slot offset" of its Anchor matrices
@@ -122,6 +97,9 @@ public:
                 return;
             }
     }
+    // The scene depth is copied at this feature's first HUD draw (DepthCopy), as it always was.
+    bool CopiesSceneDepth() const override { return true; }
+
     ~HudSceneDepthFeature()
     {
         for (auto& kv : m_bySource)
@@ -138,7 +116,6 @@ public:
         if (m_smoothSRV) m_smoothSRV->Release();
         if (m_smooth) m_smooth->Release();
         if (m_srv) m_srv->Release();
-        if (m_copy) m_copy->Release();
         if (m_scene) m_scene->Release();
     }
 
@@ -185,7 +162,7 @@ public:
         // Anchor + UiProjectionParallax SceneNear: a frame whose scene camera is another camera's (a pause map) is that
         // view's own screen, not a menu: its HUD (the map's icons) takes its depth.
         const bool otherView = overlay && !m_anchor.empty() && UiProjectionReferenceNear() > 0.f &&
-                               stereo::UiParallaxScale(stereo::SceneP00()) != 1.f;
+                               stereo::OtherViewFocal(stereo::CameraTestP00());
         if (overlay)
         {
             if (m_crosshair <= 0.f && !(m_rect[3] > m_rect[2])) return;   // no crosshair or band: the HUD stays as drawn
@@ -204,9 +181,7 @@ public:
         }
         const D3D11_PRIMITIVE_TOPOLOGY topo = ctx.Topology();
         float m22 = 0.f, m23 = 0.f;
-        // A menu's own 3D view takes the gameplay camera's parallax (UiProjectionParallax SceneNear), so its layers do.
-        const float p00 = stereo::SceneP00() * stereo::UiParallaxScale(stereo::SceneP00());
-        if (!vs || (!menuLayer && (!m_scene || m_sceneFrame != m_frame)) || ctx.GeometryStageBound() || !(p00 > 0.f) ||
+        if (!vs || (!menuLayer && (!m_scene || m_sceneFrame != m_frame)) || ctx.GeometryStageBound() ||
             !stereo::SceneZRow(m22, m23) ||
             (topo != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && topo != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP))
         { ++(overlay ? m_skipped : m_quadSkipped); return; }
@@ -228,20 +203,22 @@ public:
         ID3D11GeometryShader* gs = Shader(ctx, *vs);
         // A menu layer only loses the camera's shift: no scene depth is read.
         if (!gs || !(menuLayer ? ConstantBuffer(ctx) : DepthCopy(ctx))) { ++(overlay ? m_skipped : m_quadSkipped); return; }
-        // shift(z) = b + m41 / w with w = m23 / (z - m22): linear in the stored depth z, bounded by 0.25 units and infinity.
-        const float eyeShift = wiz3D_GetEffectiveEyeShift() * ctx.EyeShiftSign();
-        const float b = eyeShift * p00, m41 = -b * stereo::Convergence();
-        const float nearShift = b + m41 / 0.25f;
+        // shift(z) = b + m41 / w with w = m23 / (z - m22), b = e and m41 = -e * c, the scene's own shift at that depth
+        // (every camera takes the frame's separation, a menu's own 3D view included): linear in the stored depth z,
+        // clamped to the overlay limits in eye-width fractions, wider in front of the screen than behind it
+        // (stereo::OverlayShiftBounds).
+        const float b = ctx.DrawEyeSep(false), m41 = -b * stereo::Convergence();
+        float lo = 0.f, hi = 0.f;
+        stereo::OverlayShiftBounds(b, lo, hi);
         // A near quad's right vertices carry the camera's own clip-space shift b * w + m41, taken off before its new one.
         // A depth the game gives is a stored depth like the scene's: the same linear map, bounded alike.
         if (kind == kGiven)
         {
-            anchor[6] = (std::min)((std::max)(b - m41 * m22 / m23 + m41 / m23 * given, (std::min)(nearShift, b)),
-                                   (std::max)(nearShift, b));
+            anchor[6] = (std::min)((std::max)(b - m41 * m22 / m23 + m41 / m23 * given, lo), hi);
             anchor[7] = 1.f;
             ++m_given;
         }
-        const float k[28] = { b - m41 * m22 / m23, m41 / m23, (std::min)(nearShift, b), (std::max)(nearShift, b),
+        const float k[28] = { b - m41 * m22 / m23, m41 / m23, lo, hi,
                               (float)m_w, (float)m_h, b < 0.f ? -1.f : 1.f, kFullScreen,
                               m_crosshair, (float)m_w / (float)m_h, overlay ? 0.f : 1.f,
                               otherView ? -1.f : menuLayer ? 1.f : 0.f,
@@ -366,48 +343,31 @@ private:
     std::map<std::string, Layout> m_bySource;      // per generated source
     ID3D11Buffer*             m_cb = nullptr;
     ID3D11Texture2D*          m_scene = nullptr;   // the game's left scene depth (held)
-    ID3D11Texture2D*          m_copy = nullptr;    // its copy the geometry shader reads
-    ID3D11ShaderResourceView* m_srv = nullptr;
+    ID3D11ShaderResourceView* m_srv = nullptr;     // the view of its copy the geometry shader reads (held)
     UINT        m_w = 0, m_h = 0;
-    DXGI_FORMAT m_fmt = DXGI_FORMAT_UNKNOWN;
     unsigned    m_frame = 0, m_copiedFrame = ~0u;
     ID3D11Buffer*             m_savedCB = nullptr;
     ID3D11ShaderResourceView* m_savedSRV = nullptr;
     bool        m_bound = false;
     unsigned    m_hudDraws = 0, m_shifted = 0, m_skipped = 0;
 
-    // The scene depth copied once a frame, at its first HUD draw (after every scene pass wrote it).
+    // The scene depth copied once a frame, at its first HUD draw (after every scene pass wrote it): the core's copy
+    // (Context11Proxy::SceneDepthCopy), which depth assist reads too.
     bool DepthCopy(Context11Proxy& ctx)
     {
-        ID3D11Device* dev = ctx.Parent()->GetReal();
-        D3D11_TEXTURE2D_DESC d = {};
-        m_scene->GetDesc(&d);
-        if (!m_copy || m_w != d.Width || m_h != d.Height || m_fmt != d.Format)
+        if (!ConstantBuffer(ctx)) return false;
+        if (m_copiedFrame != m_frame)
         {
-            if (m_srv) { m_srv->Release(); m_srv = nullptr; }
-            if (m_copy) { m_copy->Release(); m_copy = nullptr; }
-            D3D11_TEXTURE2D_DESC cd = d;
-            cd.BindFlags = D3D11_BIND_SHADER_RESOURCE; cd.MiscFlags = 0; cd.CPUAccessFlags = 0; cd.Usage = D3D11_USAGE_DEFAULT;
-            // DepthCopy="any": the copy is the typeless family of a typed depth, multisampled as the scene's is.
-            if (m_anyDepth) cd.Format = DepthTypeless(d.Format);
-            HRESULT hr = dev->CreateTexture2D(&cd, nullptr, &m_copy);
-            if (SUCCEEDED(hr))
-            {
-                D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
-                sd.Format = DepthViewFormat(cd.Format); sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-                sd.Texture2D.MostDetailedMip = 0; sd.Texture2D.MipLevels = 1;
-                if (cd.SampleDesc.Count > 1) sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
-                hr = dev->CreateShaderResourceView(m_copy, &sd, &m_srv);
-                if (FAILED(hr)) { m_copy->Release(); m_copy = nullptr; m_srv = nullptr; }
-            }
-            m_w = d.Width; m_h = d.Height; m_fmt = d.Format;
-            m_copiedFrame = ~0u;
-            FeatureLog("  HudSceneDepth: scene depth %ux%u fmt %u%s -> copy hr=0x%08lX\n", d.Width, d.Height, (unsigned)d.Format,
-                       d.SampleDesc.Count > 1 ? " multisampled" : "", (unsigned long)hr);
+            ID3D11ShaderResourceView* srv = ctx.SceneDepthCopy(m_scene);
+            if (srv) srv->AddRef();
+            if (m_srv) m_srv->Release();
+            m_srv = srv;
+            if (!m_srv) return false;
+            D3D11_TEXTURE2D_DESC d = {};
+            m_scene->GetDesc(&d);
+            m_w = d.Width; m_h = d.Height;
+            m_copiedFrame = m_frame;
         }
-        const bool cb = ConstantBuffer(ctx);
-        if (!m_srv || !cb) return false;
-        if (m_copiedFrame != m_frame) { ctx.Real()->CopyResource(m_copy, m_scene); m_copiedFrame = m_frame; }
         return true;
     }
 

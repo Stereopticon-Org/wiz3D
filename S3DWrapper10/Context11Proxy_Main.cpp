@@ -23,7 +23,54 @@ void Context11Proxy::BeginDraw(UINT vertexCount)
         if (gInfo.CollectDebugInformation) { ScopedTicks c_(m_time.coverageTally); TallyDrawCoverage(); }
     }
     if (m_activeEye != Eye::Right && ConstantBlocksOn()) SyncBoundConstants(false, false, false);
+    if (m_activeEye != Eye::Right && m_sceneDepth && m_sceneDepth->Wanted()) NoteSceneDepthDraw();
     for (auto& f : Features()) f->OnLeftDraw(*this);
+}
+
+// The left draw's part in the scene's depth: an overlay ends the scene; a draw into the scene's depth target counts,
+// and on a sample of them gives the z row and viewport depth range its depth was written with.
+void Context11Proxy::NoteSceneDepthDraw()
+{
+    if (OverlayPass()) { m_sceneDepth->OnOverlayDraw(m_real); return; }
+    if (!m_sceneDepth->CountingScene()) return;
+    // A quad that overwrites the depth of the whole view (the depth test passes everything, depth is written): a clear
+    // made by a draw. UE3 wipes its depth this way ahead of the first-person weapon, with no ClearDepthStencilView.
+    if (m_depthWriteOn && m_depthAlways && m_drawVertices <= 6 && m_parent && m_gameVpCount)
+    {
+        const float view = m_gameVp[0].Width * m_gameVp[0].Height;
+        const float present = (float)m_parent->GetPresentWidth() * (float)m_parent->GetPresentHeight();
+        if (view >= 0.8f * present) m_sceneDepth->BeforeDepthOverwrite(m_real);
+    }
+    float m22 = 0.f, m23 = 0.f;
+    const bool zRow = m_sceneDepth->WantsZRow() && LeftDrawZRow(m22, m23);
+    const float minZ = m_gameVpCount ? m_gameVp[0].MinDepth : 0.f, maxZ = m_gameVpCount ? m_gameVp[0].MaxDepth : 1.f;
+    m_sceneDepth->OnSceneDraw(zRow, m22, m23, minZ, maxZ);
+}
+
+SceneDepth11* Context11Proxy::SceneDepthSource()
+{
+    if (!m_sceneDepth && m_parent && m_parent->GetContextProxy() == this && m_parent->GetReal())
+        m_sceneDepth = new SceneDepth11(m_parent->GetReal());
+    return m_sceneDepth;
+}
+
+ID3D11ShaderResourceView* Context11Proxy::SceneDepthCopy(ID3D11Texture2D* scene)
+{
+    SceneDepth11* d = SceneDepthSource();
+    return d ? d->CopyOf(m_real, scene) : nullptr;
+}
+
+// The scene's depth runs in the coming frame when depth assist or the laser sight needs it and it can: draws are
+// duplicated live (the record/replay path tracks no depth target), the device has compute shaders (feature level
+// 11_0) and the profile allows it.
+int Context11Proxy::SceneDepthGate()
+{
+    const stereo::StereoFrame f = stereo::Frame();
+    if (!f.active || (f.depthAssist == DEPTH_ASSIST_OFF && !gInfo.Input.LaserSightEnable)) return SceneDepth11::kOff;
+    if (!SceneDepthAllowedByProfile()) return SceneDepth11::kProfileOff;
+    if (!gInfo.DuplicateDraws) return SceneDepth11::kRecordReplay;
+    if (!m_parent || m_parent->GetReal()->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return SceneDepth11::kFeatureLevel;
+    return SceneDepth11::kDelivering;
 }
 
 // The bound VS's matrix registers, taught to the buffers at its slots: writes are attributed by the shader bound then,
@@ -78,6 +125,7 @@ void Context11Proxy::ResetEyeTracking()
     m_omUavBound  = false;
     m_omBackBuffer = false;
     m_depthTestOn  = true;
+    if (m_sceneDepth) m_sceneDepth->OnTargets(nullptr, 0, 0);
 }
 
 void Context11Proxy::TrackSRVs(StageIdx stage, UINT StartSlot, UINT NumViews,
@@ -204,6 +252,7 @@ void Context11Proxy::TrackOM(UINT NumViews, ID3D11RenderTargetView* const* ppRTV
     HoldRef(m_dsvRight, dsvRight);
     m_omMonoDSV   = (pDSV != nullptr) && !dsvStereo;
     m_omAnyStereo = anyRTVStereo || dsvStereo;
+    if (m_sceneDepth && m_parent) m_sceneDepth->OnTargets(m_dsvLeft, m_parent->GetPresentWidth(), m_parent->GetPresentHeight());
 
     for (auto& f : Features()) f->OnTargetsSet(*this);
 }
@@ -894,57 +943,69 @@ float ProfileShaderConvergenceShift(Device11Proxy* parent, void* vs)
     return (it != g_ProfileData.VSCRCData.end()) ? it->second.m_ConvergenceShift : 0.f;
 }
 
-// Matrix helpers live in Shared/StereoMatrix.h; these keep the call sites.
-float EyeShiftB(float eyeShift) { return s_mat.EyeShiftB(eyeShift); }
 using wiz3d::MatrixBasisNorms;
 using wiz3d::BasesOrthogonal;
-static float ProjXScaleFromMatrix(const float* f, bool transposed) { return s_mat.ProjXScaleFromMatrix(f, transposed); }
 
-// Zero-parallax distance in world units, 0 with convergence off. The forward model is x += sep*(w - conv), so the
-// forward and the inverse patch both read conv from here. The user's Shift+Numpad+/- hotkey adjusts
-// GetActivePreset()->One_div_ZPS directly (KeyboardHook INCREASE_ZPS / DECREASE_ZPS), so convergence
-// hotkey already drives this path. Per-shader-profile ConvergenceShift goes through
-// ResolveShaderConvergence below (DX9 parity, BaseProfile.xml <VertexShader ConvergenceShift> wiring).
-float StereoConvergence()
-{
-    const CameraPreset* p = gInfo.Input.GetActivePreset();
-    return (p && p->One_div_ZPS != 0.f) ? 1.f / p->One_div_ZPS : 0.f;
-}
-
-// DX9 BaseStereoRenderer-inl.h:50 scales the shear coefficient A by (1/ZPS + shift)/(1/ZPS), which moves the
-// zero-parallax point from 1/(1/ZPS) to 1/(1/ZPS + shift). Mirror that here so the DX11 CB patch (which shifts the
-// camera translation by eyeShift*conv rather than scaling A directly) lands at the same world depth. Returns 0 for
-// the degenerate case where the sum is zero (shift cancels global convergence); callers treat 0 as "no parallax point".
+// The bound vertex shader's convergence: the frame's, moved by its profile ConvergenceShift (stereo::ShaderConvergence).
 float ResolveShaderConvergence(Device11Proxy* parent, void* vs)
 {
-    const float shift = ProfileShaderConvergenceShift(parent, vs);
-    if (shift == 0.f) return StereoConvergence();
-    const CameraPreset* p = gInfo.Input.GetActivePreset();
-    if (!p) return StereoConvergence();
-    const float denom = p->One_div_ZPS + shift;
-    return (denom != 0.f) ? 1.f / denom : 0.f;
+    return stereo::ShaderConvergence(stereo::Convergence(), ProfileShaderConvergenceShift(parent, vs));
 }
 
-// DX9 shears view space by x' = x + m31*z + m41 (BaseStereoRenderer-inl.h:141): eyeShift is m31, which only re-centres,
-// and m41 is the eye offset whose 1/z falloff is the depth cue; A = -B * One_div_ZPS relates the two.
-float EyeOffsetM41(float eyeShift)
-{
-    return -eyeShift * StereoConvergence();
-}
-
-// The core's stereo state, for profile features (ProfileFeature.h).
+// The core's stereo state (StereoState.h).
 namespace stereo
 {
-float Convergence()               { return StereoConvergence(); }
-float FallbackB(float eyeShift)   { return EyeShiftB(eyeShift); }
-void  PublishCameraP00(float p00) { s_camP00 = p00; }
-float SceneP00()                  { return s_camP00 > 0.f ? s_camP00 : s_sceneP00; }
-float UiParallaxScale(float p00)
+namespace
+{
+// Two slots and the one readers take, so a reader on another thread (a deferred context) never sees half a snapshot.
+StereoFrame           s_frames[2] = {};
+std::atomic<int>      s_frameSlot(-1);
+}
+
+void BeginFrame()
+{
+    const int next = s_frameSlot.load() == 0 ? 1 : 0;
+    s_frames[next] = Snapshot(EyeRightOnly);
+    s_frameSlot.store(next);
+}
+
+StereoFrame Frame()
+{
+    if (s_frameSlot.load() < 0) BeginFrame();
+    return s_frames[s_frameSlot.load()];
+}
+
+float EyeSep()
+{
+    const StereoFrame f = Frame();
+    return (f.active && gInfo.COMWrapEyeShift != 0.f) ? gInfo.COMWrapEyeShift : f.eyeSepRight;
+}
+
+float Convergence()               { return Frame().convergence; }
+void  PublishCameraP00(float p00) { if (p00 > 0.f) { s_camP00 = p00; s_camP00Frame = s_frameId; } }
+
+// The published p00 while it is fresh: published this frame or the previous one (a feature that moved nothing since
+// does not hold it), else 0.
+static float PublishedP00()
+{
+    return s_camP00 > 0.f && s_frameId - s_camP00Frame <= 1 ? s_camP00 : 0.f;
+}
+float SceneP00()                  { const float p = PublishedP00(); return p > 0.f ? p : s_sceneP00; }
+float CameraTestP00()             { return s_sceneP00 > 0.f ? s_sceneP00 : PublishedP00(); }
+
+bool SceneCameraOffset(float e, float c, float& t)
+{
+    const float p00 = SceneP00();
+    t = p00 > 0.f ? CameraOffset(e, c, p00) : 0.f;
+    return p00 > 0.f;
+}
+
+bool OtherViewFocal(float p00)
 {
     const float ref = s_referenceP00;
-    if (!s_uiProjectionParallax || !(ref > 0.f) || !(p00 > 0.f) || (p00 >= 0.5f * ref && p00 <= 2.f * ref)) return 1.f;
-    return ref / p00;
+    return s_uiProjectionParallax && ref > 0.f && p00 > 0.f && (p00 < 0.5f * ref || p00 > 2.f * ref);
 }
+
 bool  SceneZRow(float& m22, float& m23)
 {
     if (!s_sceneZRowFrame || s_frameId - s_sceneZRowFrame > 1 || s_sceneZRow[1] == 0.f) return false;
@@ -1015,35 +1076,62 @@ static void RecordSceneZRow(const float* f, bool transposed)
 {
     float xn, wn;
     MatrixBasisNorms(f, transposed, xn, wn);
-    const float scene = s_camP00 > 0.f ? s_camP00 : s_sceneP00;
+    const float scene = stereo::CameraTestP00();
     if (scene > 0.f && wn > 1e-6f && fabsf(xn / wn - scene) > 0.01f * scene) return;
     float m22, m23;
     if (!ZRowOf(f, transposed, m22, m23)) return;
     s_sceneZRow[0] = m22; s_sceneZRow[1] = m23; s_sceneZRowFrame = s_frameId;
 }
 
-// CameraInverses: the focal of the camera an unprojection inverts, 0 = not a camera's. The last cached focal is
-// whatever camera drew before, which may be a light's or a UI view's.
-static float InverseFocal(const float* f, bool transposed)
+// The z row of the camera a left draw projects with, from the game's own bytes, so it exists at any eye separation (the
+// right-eye patch records none while e is 0): the bound vertex shader's declared projection that is a clean
+// view-projection at the scene focal, the tests RecordSceneZRow's caller applies. A game whose camera only a profile
+// feature finds has no declared one; its published camera is looked for in the bound constants instead.
+bool Context11Proxy::LeftDrawZRow(float& m22, float& m23)
 {
-    float canon[16];
-    wiz3d::CanonicalizeMat4(f, transposed, canon);
-    D3DXMATRIX c(canon), inv;
-    if (!D3DXMatrixInverse(&inv, nullptr, &c)) return 0.f;
-    float xn, wn;
-    MatrixBasisNorms(reinterpret_cast<const float*>(&inv), false, xn, wn);
-    return (wn > 1e-6f && fabsf(wn - 1.f) < 0.05f) ? xn / wn : 0.f;
+    const ShaderAnalysis11Result* info = m_boundInfo[0];
+    if (!info || !info->parsed) return false;
+    const CBEyeSlots& s = m_cbSlots[ST_VS];
+    const float scene = stereo::CameraTestP00();
+    for (const auto& cb : info->projection.matrixData.cb)
+    {
+        const UINT slot = cb.first;
+        Buffer11Proxy* b = slot < kMaxCBs ? s.proxy[slot] : nullptr;
+        if (!b) continue;
+        const bool ring = b->IsRing();
+        if (!ring && b->Shadow().empty()) continue;
+        // A ranged bind (11.1 first constant) places the shader's register 0 that far into the buffer, ring or not.
+        const size_t base = s.num[slot] ? (size_t)s.first[slot] * 16 : 0;
+        const size_t avail = ring ? b->RingSize() : b->Shadow().size();
+        size_t size = s.num[slot] ? (size_t)s.num[slot] * 16 : (ring ? 0 : avail);
+        if (base + size > avail) size = avail > base ? avail - base : 0;
+        if (!size) continue;
+        const unsigned char* bytes = (ring ? b->RingData() : b->Shadow().data()) + base;
+        for (const auto& pmd : cb.second)
+        {
+            const size_t off = (size_t)pmd.matrixRegister * 16;
+            if (pmd.incorrectProjection || off + 64 > size) continue;
+            const float* f = reinterpret_cast<const float*>(bytes + off);
+            const bool transposed = pmd.matrixIsTransposed != 0;
+            float xn, wn;
+            MatrixBasisNorms(f, transposed, xn, wn);
+            if (!(wn > 1e-6f) || fabsf(wn - 1.f) >= 0.05f || !BasesOrthogonal(f, transposed, xn, wn)) continue;
+            if (scene > 0.f && fabsf(xn / wn - scene) > 0.01f * scene) continue;
+            if (ShouldSkipProjectionMatrix(f, transposed)) continue;
+            if (ZRowOf(f, transposed, m22, m23)) return true;
+        }
+    }
+    return stereo::PublishedP00() > 0.f && SceneZRowFromBoundVS(m22, m23);
 }
 
-// outShifted / outRejected / outInvPatched count for the frame report (may be null). fullColumn (draw duplication):
-// shift the whole first column and add the eye offset; else the replay's m[2][0] shear, its inverse likewise.
-// conv is the effective zero-parallax distance for this draw -- normally StereoConvergence(), or a per-shader
-// override from ResolveShaderConvergence when the bound VS carries a profile ConvergenceShift.
+// outShifted / outRejected / outInvPatched count for the frame report (may be null). eyeShift is the draw's clip
+// separation e and conv its convergence c (ResolveShaderConvergence): every target takes x += e * (w - c) whatever its
+// own focal (a weapon's, a menu's or a scaled world's), every unprojection the exact inverse of that, every view
+// translation the camera offset e * c / p00 of the scene camera (none while that p00 is unknown).
 void ApplyTargetedEyeShiftToCB(unsigned char* data, size_t byteCount,
                                float eyeShift,
                                float conv,
                                const std::vector<EyeShiftMatrix>& matrices,
-                               bool fullColumn,
                                unsigned* outShifted,
                                unsigned* outRejected,
                                unsigned* outInvPatched,
@@ -1060,29 +1148,31 @@ void ApplyTargetedEyeShiftToCB(unsigned char* data, size_t byteCount,
         if (m.viewComponent >= 0)
         {
             if (base + kRegBytes > byteCount) continue;
-            reinterpret_cast<float*>(data + base)[m.viewComponent & 3] -= m.viewSign * eyeShift * conv;
+            float offset = 0.f;
+            if (!stereo::SceneCameraOffset(eyeShift, conv, offset)) { if (outRejected) ++*outRejected; continue; }
+            reinterpret_cast<float*>(data + base)[m.viewComponent & 3] -= m.viewSign * offset;
             if (outShifted) ++*outShifted;
             continue;
         }
         if (base + kMat4Bytes > byteCount) continue;
         float* f = reinterpret_cast<float*>(data + base);
         const bool transposed = (m.matrixIsTransposed != 0);
-        // ViewportMatrices: x * w gains s * (b * w + m41), s the viewport scale, so b and m41 take the focal in pixels; w
-        // scaled by wn takes m41 scaled too. An unprojection takes the exact inverse of that.
+        // ViewportMatrices: x * w gains s * (e * w - e * c), s the viewport's x scale; w scaled by wn takes the constant
+        // term scaled too. An unprojection takes the exact inverse of that.
         if (m.viewport)
         {
-            float focal = 0.f, wn = 0.f;
-            const bool ok = ViewportFocal(f, transposed, m.matrixIsInverse != 0, s_camP00 > 0.f ? s_camP00 : s_sceneP00, focal, wn);
+            float scale = 0.f, wn = 0.f;
+            const bool ok = ViewportScale(f, transposed, m.matrixIsInverse != 0, stereo::CameraTestP00(), scale, wn);
             CountViewportPatch(m.matrixIsInverse != 0, ok);
             if (!ok) { if (outRejected) ++*outRejected; continue; }
             if (m.matrixIsInverse)
             {
-                s_mat.PatchInverse(f, transposed, eyeShift, fullColumn ? conv * wn : 0.f, focal);
+                s_mat.PatchInverse(f, transposed, eyeShift, conv * wn, scale);
                 if (outInvPatched) ++*outInvPatched;
             }
             else
             {
-                const float b = eyeShift * focal, m41 = fullColumn ? -eyeShift * conv * focal * wn : 0.f;
+                const float b = eyeShift * scale, m41 = -eyeShift * conv * scale * wn;
                 if (transposed) { f[0] += b * f[12]; f[1] += b * f[13]; f[2] += b * f[14]; f[3] += b * f[15] + m41; }
                 else            { f[0] += b * f[3];  f[4] += b * f[7];  f[8] += b * f[11]; f[12] += b * f[15] + m41; }
             }
@@ -1092,8 +1182,9 @@ void ApplyTargetedEyeShiftToCB(unsigned char* data, size_t byteCount,
         // Only shadow passes read it as a position matrix: a light's view, the same for both eyes.
         if (lightBuf && !m.matrixIsInverse && lightBuf->LightOnlyMatrix(m.matrixRegister)) { ++s_lightOnlyKept; continue; }
 
-        // Inverse (unprojection) matrices take the exact inverse of the whole forward shift (PatchInverse). No guard
-        // below applies to them, so a learned one must re-match the ring; a profile-declared one is trusted.
+        // Inverse (unprojection) matrices take the exact inverse of the whole forward shift (PatchInverse, its shear e
+        // as given: p00 1). No guard below applies to them, so a learned one must re-match the ring; a profile-declared
+        // one is trusted.
         if (m.matrixIsInverse)
         {
             bool shapeReject = false;
@@ -1104,15 +1195,13 @@ void ApplyTargetedEyeShiftToCB(unsigned char* data, size_t byteCount,
                 if (outRejected) ++*outRejected;
                 continue;
             }
-            s_mat.PatchInverse(f, transposed, eyeShift, fullColumn ? conv : 0.f,
-                               CameraInversesOn() ? InverseFocal(f, transposed) : 0.f);
+            s_mat.PatchInverse(f, transposed, eyeShift, conv, 1.f);
             if (outShifted) ++*outShifted;
             if (outInvPatched) ++*outInvPatched;
             continue;
         }
 
-        float xScale = f[0];
-        if (xScale == 0.f) continue;
+        if (f[0] == 0.f) continue;
         // A recalled target is a guess about a buffer that may be pooled and now hold something else, so it needs the
         // unit w basis of a real view-projection (a near-zero |w| is a HUD's orthographic matrix).
         if (m.matrixFromLearned)
@@ -1147,54 +1236,13 @@ void ApplyTargetedEyeShiftToCB(unsigned char* data, size_t byteCount,
             s_mat.projXScale = basisXn / basisWn;
             if (gInfo.DetectInverseMatrix) CacheForwardVP(f, transposed);
             RecordSceneZRow(f, transposed);
-            // The frame's most frequent clean focal is the scene camera's: the reference for UI projections, scaled
-            // worlds and last frame's camera alike.
+            // The frame's most frequent clean focal is the scene camera's: the reference for UI projections and last
+            // frame's camera alike.
             auto& vote = s_cleanP00Votes[(int)lroundf(s_mat.projXScale * 1000.f)];
             ++vote.first;
             vote.second = s_mat.projXScale;
         }
-        // A scaled world (MP3's light volumes: unit mesh * radius) has no unit w row; its x scale is the camera's p00,
-        // not the cached last unit-w matrix's.
-        const bool unitW = basisWn > 1e-6f && fabsf(basisWn - 1.f) < 0.05f;
-        const float own = ProjXScaleFromMatrix(f, transposed);
-        // UiProjectionParallax: a clean matrix whose focal is beyond 2x from the scene camera's is a UI projection, not
-        // another FOV (a weapon's stays within), and its draw takes the scene's parallax.
-        const float scene = s_camP00 > 0.f ? s_camP00 : s_sceneP00;
-        // SceneNear: the reference is the gameplay camera's, as a menu's own 3D view is no scene camera.
-        const float uiScene = s_referenceP00 > 0.f ? s_referenceP00 : scene;
-        const bool uiFocal = s_uiProjectionParallax && unitW && uiScene > 0.f && (own < 0.5f * uiScene || own > 2.f * uiScene);
-        if (!unitW && s_camP00 > 0.f) ++s_scaledByCamera;
-        const float camXScale = uiFocal ? uiScene : (!unitW && s_camP00 > 0.f) ? s_camP00 : own;
-
-        if (fullColumn)
-        {
-            const float b  = eyeShift * camXScale;
-            // EyeOffsetM41(eyeShift) = -eyeShift * StereoConvergence(); use the per-draw conv override
-            // so a per-shader ConvergenceShift reshapes the parallax constant to match.
-            const float m41 = -eyeShift * conv * camXScale;
-            if (transposed)
-            {
-                f[0] += b * f[12];  f[1] += b * f[13];
-                f[2] += b * f[14];  f[3] += b * f[15];
-                f[3] += m41;        // constant on x: the 1/z parallax term
-            }
-            else
-            {
-                f[0] += b * f[3];   f[4]  += b * f[7];
-                f[8] += b * f[11];  f[12] += b * f[15];
-                f[12] += m41;       // constant on x: the 1/z parallax term
-            }
-        }
-        else if (transposed)
-        {
-            // m[2][0] = register 0, component 2
-            f[2] += eyeShift * xScale;
-        }
-        else
-        {
-            // m[2][0] = register 2, component 0
-            f[8] += eyeShift * xScale;
-        }
+        stereo::ShiftMatrix(f, transposed, eyeShift, conv);
         if (outShifted) ++*outShifted;
     }
 }
@@ -1205,13 +1253,11 @@ void ApplyTargetedEyeShiftToCB(unsigned char* data, size_t byteCount,
 void Context11Proxy::PatchBoundCBsForDraw()
 {
     if (!m_boundVS || !m_parent) return;
-    const float eyeShift = wiz3D_GetEffectiveEyeShift()
-                         * ProfileShaderMultiplier(m_parent, m_boundVS) * EyeShiftSign();
+    const float eyeShift = DrawEyeSep(true);
     if (eyeShift == 0.f) return;
-    // Per-shader convergence (DX9 BaseStereoRenderer_Main.cpp:1037 parity). The VS owns the forward
-    // transform, so its profile ConvergenceShift sets the zero-parallax point for every CB it reads;
-    // the DS inherits it since the two stages are co-bound.
-    const float conv = ResolveShaderConvergence(m_parent, m_boundVS);
+    // The VS owns the forward transform, so its profile ConvergenceShift sets the zero-parallax point for every CB it
+    // reads; the DS inherits it since the two stages are co-bound.
+    const float conv = DrawConvergence(false);
     PatchStageCBsForDraw(ST_VS, m_boundVS, m_parent->LookupShaderProjection(m_boundVS), eyeShift, conv);
     // Tessellated geometry projects in the domain shader; its buffers come after the vertex stage's, so a buffer both
     // read ends up carrying both shaders' matrices.
@@ -1245,7 +1291,7 @@ void Context11Proxy::PatchStageCBsForDraw(StageIdx stage, void* shader, const Sh
             if (stage == ST_VS && !dsReads && !rdefReads && b->RightForwardShifted()) { RestoreRightCB(b); ++m_plainRestoredThisFrame; }
             continue;
         }
-        if (!b->NeedsDrawPatch(crc, eyeShift)) continue;
+        if (!b->NeedsDrawPatch(crc, eyeShift, conv)) continue;
 
         std::vector<EyeShiftMatrix> targets;
         // A ranged bind (11.1 first constant) places the shader's register that far into the buffer.
@@ -1282,16 +1328,16 @@ void Context11Proxy::PatchStageCBsForDraw(StageIdx stage, void* shader, const Sh
             EyeShiftMatrix em = { mem.reg, mem.transposed, TRUE, TRUE };
             targets.push_back(em);
         }
-        if (targets.empty()) { b->MarkDrawPatched(crc, eyeShift); continue; }
+        if (targets.empty()) { b->MarkDrawPatched(crc, eyeShift, conv); continue; }
 
         m_drawPatchScratch.assign(b->Shadow().begin(), b->Shadow().end());
         unsigned shifted = 0, inverses = 0;
         ApplyTargetedEyeShiftToCB(m_drawPatchScratch.data(), m_drawPatchScratch.size(),
-                                  eyeShift, conv, targets, true, &shifted, nullptr, &inverses, b);
+                                  eyeShift, conv, targets, &shifted, nullptr, &inverses, b);
         NoteRightConstants(b);
         if (WriteWholeRightCB(b, m_drawPatchScratch))
         {
-            b->MarkDrawPatched(crc, eyeShift);
+            b->MarkDrawPatched(crc, eyeShift, conv);
             if (shifted) b->MarkShifted(s_frameId);
             b->NoteRightShift(shifted - inverses, inverses);
             b->InvalidateInverseDrawCheck();
@@ -1307,7 +1353,7 @@ void Context11Proxy::RestoreRightCB(Buffer11Proxy* b)
     NoteRightConstants(b);
     if (!WriteWholeRightCB(b, b->Shadow())) return;
     b->SetRightFromShadow(true);
-    b->MarkDrawPatched(0, 0.f);
+    b->MarkDrawPatched(0, 0.f, 0.f);
     b->InvalidateInverseDrawCheck();
 }
 
@@ -1395,7 +1441,8 @@ bool Context11Proxy::WriteRingRange(ID3D11Buffer* real, size_t off, const unsign
 
 // RingKeepsShifts: a right ring version written in place reaches draws queued before it, so a register whose game bytes
 // are as at our last write keeps the shift that write gave it. A plain write (eye shift 0) is never compared.
-void Context11Proxy::MergeRightRing(Buffer11Proxy* b, size_t off, unsigned char* p, size_t n, float eyeShift)
+void Context11Proxy::MergeRightRing(Buffer11Proxy* b, size_t off, unsigned char* p, size_t n, float eyeShift, float conv,
+                                    float p00)
 {
     std::vector<unsigned char>& mirror = b->RightMirror();
     std::vector<unsigned char>& then = b->GameAtRightWrite();
@@ -1404,8 +1451,10 @@ void Context11Proxy::MergeRightRing(Buffer11Proxy* b, size_t off, unsigned char*
     if (off >= size) return;
     if (off + n > size) n = size - off;
     const unsigned char* game = b->RingData();
-    const bool keep = eyeShift != 0.f && b->RightMirrorShift() == eyeShift;   // a new separation re-bases
-    if (eyeShift != 0.f) b->RightMirrorShift() = eyeShift;
+    // A new separation, convergence or scene camera p00 (camera translations are e * c / p00) re-bases.
+    const bool keep = eyeShift != 0.f && b->RightMirrorShift() == eyeShift && b->RightMirrorConv() == conv &&
+                      b->RightMirrorP00() == p00;
+    if (eyeShift != 0.f) { b->RightMirrorShift() = eyeShift; b->RightMirrorConv() = conv; b->RightMirrorP00() = p00; }
     if (keep)
         for (size_t r = off; r + 16 <= off + n; r += 16)
         {
@@ -1457,7 +1506,7 @@ bool Context11Proxy::ClassifyDeclaredMatrix(const ShaderAnalysis11Result* info, 
     if (known == m_psCameraMatrices.end() && ViewportMatricesOn())
     {
         bool transposed = false;
-        const int kind = ClassifyViewportMatrix(f, s_camP00 > 0.f ? s_camP00 : s_sceneP00, rowsOnly, transposed, info->crc32,
+        const int kind = ClassifyViewportMatrix(f, stereo::CameraTestP00(), rowsOnly, transposed, info->crc32,
                                                 slot, reg);
         if (kind) known = m_psCameraMatrices.insert(std::make_pair(key, PsCameraMatrix{ kind == 2, transposed, true })).first;
     }
@@ -1496,7 +1545,7 @@ bool Context11Proxy::BareProjectionKept(StageIdx st, const ShaderAnalysis11Resul
 bool Context11Proxy::ClassifyViewMatrix(const ShaderAnalysis11Result* info, UINT slot, size_t off,
                                         const unsigned char* block, size_t n, EyeShiftMatrix& out)
 {
-    const float scene = s_camP00 > 0.f ? s_camP00 : s_sceneP00;
+    const float scene = stereo::CameraTestP00();
     if (scene <= 0.f || off % 16 || off + 64 > n) return false;
     const float* f = reinterpret_cast<const float*>(block + off);
     float a[3][3];   // the view's x, y and z axes over world x, y, z: register k + c holds world axis c's column
@@ -1666,7 +1715,7 @@ void Context11Proxy::SyncBoundConstants(bool right, bool plainOnly, bool fromDis
                     FrameTrace("      declared %s cb%u r%u (%08lX): no camera match | row-basis xn %.4f wn %.4f | inverse miss"
                                " %.3g%s | scene p00 %.4f\n", st == ST_VS ? "vs" : st == ST_PS ? "ps" : st == ST_CS ? "cs" : "ds",
                                slot, reg, info->crc32, xn, wn, miss, shape ? " (not unprojection-shaped)" : "",
-                               s_camP00 > 0.f ? s_camP00 : s_sceneP00);
+                               stereo::SceneP00());
                 }
             }
             // The camera's view a pixel or compute shader casts rays from: the right camera's translation (ViewMatrices).
@@ -1686,10 +1735,11 @@ void Context11Proxy::SyncBoundConstants(bool right, bool plainOnly, bool fromDis
     }
     }
     const int e = right ? 1 : 0;
-    const float eyeShift = !right ? 0.f
-        : wiz3D_GetEffectiveEyeShift() * (fromDispatch ? 1.f : ProfileShaderMultiplier(m_parent, m_boundVS)) * EyeShiftSign();
-    // Compute shaders have no profile shader bound, so they always use the global convergence.
-    const float conv = (right && !fromDispatch) ? ResolveShaderConvergence(m_parent, m_boundVS) : StereoConvergence();
+    const float eyeShift = !right ? 0.f : DrawEyeSep(!fromDispatch);
+    // Compute shaders have no profile shader bound, so they always use the frame's convergence.
+    const float conv = right ? DrawConvergence(fromDispatch) : 0.f;
+    // The camera offsets (view translations, features' edits) are built from it, so it keys the right version too.
+    const float p00 = right ? stereo::SceneP00() : 0.f;
     ScopedTicks sa_(right ? m_time.syncApply : m_timeScratch);
     for (size_t ji = 0; ji < used; ++ji)
     {
@@ -1721,10 +1771,12 @@ void Context11Proxy::SyncBoundConstants(bool right, bool plainOnly, bool fromDis
             // the ring's write sequence did meanwhile (a same-union rewrite could re-apply an inverse differently).
             if (right && j.b->IsRing())
                 inSync = inSync && s.syncOff[e][sl.second] == (UINT)j.off && s.syncHash[sl.second] == hash &&
-                         !targetsGrew && s.syncShift[sl.second] == eyeShift;
+                         !targetsGrew && s.syncShift[sl.second] == eyeShift && s.syncConv[sl.second] == conv &&
+                         s.syncP00[sl.second] == p00;
             else
                 inSync = inSync && s.syncSeq[e][sl.second] == seq && s.syncOff[e][sl.second] == (UINT)j.off &&
-                         (!right || (s.syncCrc[sl.second] == j.crc && s.syncShift[sl.second] == eyeShift));
+                         (!right || (s.syncCrc[sl.second] == j.crc && s.syncShift[sl.second] == eyeShift &&
+                                     s.syncConv[sl.second] == conv && s.syncP00[sl.second] == p00));
         }
         if (inSync) continue;
         // A block on a page a GPU copy touched (not yet read back): the copied bytes stay as the real buffers hold them,
@@ -1753,7 +1805,7 @@ void Context11Proxy::SyncBoundConstants(bool right, bool plainOnly, bool fromDis
         m_drawPatchScratch.assign(src, src + j.n);
         unsigned shifted = 0, inverses = 0;
         if (right && !j.targets.empty())
-            ApplyTargetedEyeShiftToCB(m_drawPatchScratch.data(), m_drawPatchScratch.size(), eyeShift, conv, j.targets, true,
+            ApplyTargetedEyeShiftToCB(m_drawPatchScratch.data(), m_drawPatchScratch.size(), eyeShift, conv, j.targets,
                                       &shifted, nullptr, &inverses, j.b);
         // The profile's features edit a ring block here (a small buffer's copy they edit in EditRightCBs): the block
         // is the cbuffer they named, at the offsets they found in it.
@@ -1781,7 +1833,7 @@ void Context11Proxy::SyncBoundConstants(bool right, bool plainOnly, bool fromDis
         if (j.b->IsRing())
         {
             // In place, in the game's own sibling at the game's range: the union above makes the rewrite safe.
-            if (right && RingKeepsShifts()) MergeRightRing(j.b, j.off, m_drawPatchScratch.data(), j.n, eyeShift);
+            if (right && RingKeepsShifts()) MergeRightRing(j.b, j.off, m_drawPatchScratch.data(), j.n, eyeShift, conv, p00);
             written = WriteRingRange(right ? j.b->GetRealRight() : j.b->GetReal(), j.off, m_drawPatchScratch.data(), j.n);
         }
         else
@@ -1795,7 +1847,11 @@ void Context11Proxy::SyncBoundConstants(bool right, bool plainOnly, bool fromDis
             CBEyeSlots& s = m_cbSlots[sl.first];
             s.syncSeq[e][sl.second] = seq;
             s.syncOff[e][sl.second] = (UINT)j.off;
-            if (right) { s.syncCrc[sl.second] = j.crc; s.syncShift[sl.second] = eyeShift; s.syncHash[sl.second] = hash; }
+            if (right)
+            {
+                s.syncCrc[sl.second] = j.crc; s.syncShift[sl.second] = eyeShift; s.syncHash[sl.second] = hash;
+                s.syncConv[sl.second] = conv; s.syncP00[sl.second] = p00;
+            }
         }
         if (!right) continue;
         if (shifted) j.b->MarkShifted(s_frameId);
@@ -1804,7 +1860,7 @@ void Context11Proxy::SyncBoundConstants(bool right, bool plainOnly, bool fromDis
         m_invDrawPatchedThisFrame += inverses;
         m_fwdDrawPatchedThisFrame += shifted - inverses;
         if (j.b->IsRing()) NoteRightConstants(j.b);
-        else j.b->MarkDrawPatched(j.crc, eyeShift);
+        else j.b->MarkDrawPatched(j.crc, eyeShift, conv);
     }
 }
 
@@ -1830,7 +1886,7 @@ bool Context11Proxy::WriteWholeRightCB(Buffer11Proxy* b, const std::vector<unsig
 // draw since they precede the detector's ring: the scene camera's x scale, a unit w basis and orthogonal bases.
 bool CameraFamily(const float* f, bool transposed)
 {
-    const float scene = s_camP00 > 0.f ? s_camP00 : s_sceneP00;
+    const float scene = stereo::CameraTestP00();
     if (scene <= 0.f) return false;
     float xn, wn;
     MatrixBasisNorms(f, transposed, xn, wn);
@@ -1849,12 +1905,11 @@ void Context11Proxy::PatchCameraMatrices(StageIdx stage)
 {
     const ShaderAnalysis11Result* ps = m_boundInfo[stage == ST_CS ? 2 : stage == ST_VS ? 0 : 1];
     if (!ps || ps->readMatrices.empty() || !m_parent) return;
-    const float multiplier = stage == ST_CS ? 1.f : ProfileShaderMultiplier(m_parent, m_boundVS);
-    const float eyeShift = wiz3D_GetEffectiveEyeShift() * multiplier * EyeShiftSign();
+    const float eyeShift = DrawEyeSep(stage != ST_CS);
     if (eyeShift == 0.f) return;
-    // Compute shaders use the global convergence; VS/PS inherit the bound VS's per-shader shift so a camera-matrix
+    // Compute shaders use the frame's convergence; VS/PS inherit the bound VS's per-shader shift so a camera-matrix
     // inverse rebuild lands on the same zero-parallax plane as the forward draw patch.
-    const float conv = (stage == ST_CS) ? StereoConvergence() : ResolveShaderConvergence(m_parent, m_boundVS);
+    const float conv = DrawConvergence(stage == ST_CS);
     const CBEyeSlots& s = m_cbSlots[stage];
     std::vector<EyeShiftMatrix> targets;
     for (UINT slot = 0; slot < s.high && slot < kMaxCBs; ++slot)
@@ -1940,7 +1995,7 @@ void Context11Proxy::PatchCameraMatrices(StageIdx stage)
             }
         m_drawPatchScratch.assign(bytes.begin(), bytes.end());
         unsigned shifted = 0, inverses = 0;
-        ApplyTargetedEyeShiftToCB(m_drawPatchScratch.data(), m_drawPatchScratch.size(), eyeShift, conv, targets, true,
+        ApplyTargetedEyeShiftToCB(m_drawPatchScratch.data(), m_drawPatchScratch.size(), eyeShift, conv, targets,
                                   &shifted, nullptr, &inverses, b);
         if (!shifted || !WriteWholeRightCB(b, m_drawPatchScratch)) continue;
         NoteRightConstants(b);

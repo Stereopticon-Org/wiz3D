@@ -67,9 +67,8 @@ public:
         // Its own depth if the game tagged it, else the reticle's target depth when it sits over the centre.
         const float use = tagged ? depth : (centered ? m_reticleDepth : 0.f);
         if (!(use > 0.f)) return;
-        const float eyeShift = wiz3D_GetEffectiveEyeShift(), p00 = ctx.CameraP00();
-        const float b = p00 > 0.f ? eyeShift * p00 : stereo::FallbackB(eyeShift);
-        const float dNdc = b * (1.f - stereo::Convergence() / use);
+        // The scene's NDC shift at that depth, e * (1 - c / z), with the scene's convergence.
+        const float dNdc = stereo::NdcShift(ctx.DrawEyeSep(false), stereo::Convergence(), 1.f / use);
         UINT n = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
         if (ctx.Recording()) n = ctx.GameViewports(m_vp);   // BatchRightEye: the recorder reads nothing back
         else ctx.Real()->RSGetViewports(&n, m_vp);
@@ -89,7 +88,7 @@ public:
     }
 
     // A Present that drew the HUD publishes its reticle depth (0 = nothing targeted); others keep the last one.
-    void OnFrameEnd(Context11Proxy& ctx, unsigned frame, bool report) override
+    void OnFrameEnd(Context11Proxy&, unsigned frame, bool report) override
     {
         if (m_draws)
         {
@@ -98,8 +97,8 @@ public:
         }
         if (report)
             DDILog("  [frame %u] HUD depth (this frame): right-eye HUD draws %u, moved %u, over the centre %u,"
-                   " depth %.3f..%.3f, reticle depth %.2f, last move %.1f px, camera p00 %.4f | last HUD frame, depth@[rect]:%s\n",
-                   frame, m_draws, m_moved, m_centered, m_depthMin, m_depthMax, m_reticleDepth, m_lastPx, ctx.CameraP00(), m_listLast);
+                   " depth %.3f..%.3f, reticle depth %.2f, last move %.1f px | last HUD frame, depth@[rect]:%s\n",
+                   frame, m_draws, m_moved, m_centered, m_depthMin, m_depthMax, m_reticleDepth, m_lastPx, m_listLast);
         m_draws = m_moved = m_centered = 0;
         m_reticleDepthFrame = 0.f;
         m_listLen = 0;

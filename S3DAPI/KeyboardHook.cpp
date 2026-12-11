@@ -143,16 +143,6 @@ bool KeyboardHook::IsKeyWorkInMono(EventId id)
 	return false;
 }
 
-// A hotkey's convergence step: at most a tenth of the current value, so a small StereoBase still tunes finely, and at
-// least a twentieth of the unclamped step, so the value can still cross zero.
-static float ClampConvergenceStep(float delta, float current)
-{
-	float cap = (current < 0 ? -current : current) * 0.1f;
-	if (cap < delta * 0.05f)
-		cap = delta * 0.05f;
-	return delta < cap ? delta : cap;
-}
-
 void KeyboardHook::KeyboardProcedure()
 {
 	int i;
@@ -226,42 +216,23 @@ void KeyboardHook::KeyboardProcedure()
 					gInfo.Input.StereoActive = !gInfo.Input.StereoActive;
 					break;
 
+				// Convergence moves only the screen plane: x or / KEY_FACTOR_CONVERGENCE, sign kept.
 				case INCREASE_ZPS:
-					{
-						if(gInfo.Input.GetActivePreset()->StereoBase >= 0.1 * KEY_STEP_STEREOBASE)
-						{
-							float delta = KEY_STEP_ONE_DIV_ZPS * m_rBackBufferWidth * m_Scale / gInfo.Input.GetActivePreset()->StereoBase;
-							delta = ClampConvergenceStep(delta, gInfo.Input.GetActivePreset()->One_div_ZPS);
-							gInfo.Input.GetActivePreset()->One_div_ZPS -= delta;
-							if(gInfo.Input.GetActivePreset()->One_div_ZPS < MIN_ONE_DIV_ZPS)
-								gInfo.Input.GetActivePreset()->One_div_ZPS = MIN_ONE_DIV_ZPS;
-						}
-						break;
-					}
+					gInfo.Input.GetActivePreset()->Convergence = wiz3d::stereo::StepConvergence(gInfo.Input.GetActivePreset()->Convergence, +1, m_Scale);
+					break;
 				case DECREASE_ZPS:
-					{
-						if(gInfo.Input.GetActivePreset()->StereoBase >= 0.1 * KEY_STEP_STEREOBASE)
-						{
-							float delta = KEY_STEP_ONE_DIV_ZPS * m_rBackBufferWidth * m_Scale / gInfo.Input.GetActivePreset()->StereoBase;
-							delta = ClampConvergenceStep(delta, gInfo.Input.GetActivePreset()->One_div_ZPS);
-							gInfo.Input.GetActivePreset()->One_div_ZPS += delta;
-							if(gInfo.Input.GetActivePreset()->One_div_ZPS > MAX_ONE_DIV_ZPS)
-								gInfo.Input.GetActivePreset()->One_div_ZPS = MAX_ONE_DIV_ZPS;      
-						}
-						break;
-					}  
+					gInfo.Input.GetActivePreset()->Convergence = wiz3d::stereo::StepConvergence(gInfo.Input.GetActivePreset()->Convergence, -1, m_Scale);
+					break;
+
+				// The game's separation: +/- KEY_STEP_SEPARATION.
 				case INCREASE_STEREOBASE:
-					gInfo.Input.GetActivePreset()->StereoBase += OFFSET(gInfo.Input.GetActivePreset()->StereoBase, KEY_STEP_STEREOBASE);
-					if (gInfo.Input.GetActivePreset()->StereoBase > MAX_STEREOBASE) 
-						gInfo.Input.GetActivePreset()->StereoBase = MAX_STEREOBASE;
+					gInfo.Input.Separation = wiz3d::stereo::StepSeparation(gInfo.Input.Separation, +1, m_Scale);
 					break;
-
 				case DECREASE_STEREOBASE:
-					gInfo.Input.GetActivePreset()->StereoBase -= OFFSET(gInfo.Input.GetActivePreset()->StereoBase, KEY_STEP_STEREOBASE);
-					if (gInfo.Input.GetActivePreset()->StereoBase < 0) 
-						gInfo.Input.GetActivePreset()->StereoBase = 0;
+					gInfo.Input.Separation = wiz3d::stereo::StepSeparation(gInfo.Input.Separation, -1, m_Scale);
 					break;
 
+				// The three convergence presets (by default the game's base convergence, half of it and double it).
 				case SET_PRESET_1:
 					gInfo.Input.ActivePreset = 0;
 					break;
@@ -278,6 +249,7 @@ void KeyboardHook::KeyboardProcedure()
 					gInfo.Input.SwapEyes = !gInfo.Input.SwapEyes;
 					break;
 
+				// Cycles depth assist: auto-convergence, autofocus, off.
 				case TOGGLE_AUTOFOCUS:
 					gInfo.Input.SwitchCurrentPresetAutofocus();
 					break;
@@ -357,15 +329,11 @@ void KeyboardHook::KeyboardProcedure()
 					break;
 				case RELOAD_BASE_PROFILE:
 					if (gInfo.ProfileReloadHandler) gInfo.ProfileReloadHandler();
-					// 0.5.0: Ctrl+F5 now also resets stereo preset values
-					// (StereoBase / One_div_ZPS / AutoFocusEnable per preset,
-					// plus the global ConvergenceShift) back to the snapshot
-					// captured at profile-load time (ReadInputData calls
-					// SnapshotLoadedValues after merging XML). Lets a user
-					// who's been nudging Numpad +/- / Shift+/- / Alt+/-
-					// revert without restarting the game. Shader-fix reload
-					// (above) and preset reset are the two things "reload my
-					// config" naturally means.
+					// Ctrl+F5 also puts the separation, the presets (Convergence, DepthAssist) and the auto-convergence
+					// budget back to what the profile load gave them (ReadCurrentProfile snapshots them), so a user who has
+					// been tuning with the hotkeys can revert without restarting the game. Shader-fix reload (above) and
+					// preset reset are the two things "reload my config" naturally means. The depth-assist result is kept:
+					// the snapshot holds it to the restored values (AssistConvergence), and the loop carries on from it.
 					gInfo.Input.ResetToLoadedValues();
 					break;
 #ifndef FINAL_RELEASE
@@ -388,37 +356,17 @@ void KeyboardHook::KeyboardProcedure()
 					break;
 #endif
 
-				// 0.5.0: INCREASE/DECREASE_CONVERGENCE_SHIFT step reduced 5x
-				// (/250 vs the former /50). ConvergenceShift is additive to the
-				// preset's One_div_ZPS at render time, and One_div_ZPS defaults
-				// around 0.5, so a /50 step moved ~4% per press -- too coarse
-				// for comfort tuning. /250 lands at ~0.8%, which matches the
-				// feel of the per-shader ConvergenceShift knob in BaseProfile.
+				// Alt+Num +/- (the legacy ConvergenceShift bindings): the auto-convergence budget, +/-
+				// KEY_STEP_AUTOCONVERGENCE_BUDGET.
 				case INCREASE_CONVERGENCE_SHIFT:
-					{
-						float delta = STEP_ONE_DIV_ZPS / 250 * m_Scale;
-						gInfo.Input.ConvergenceShift += delta;
-					}
+					gInfo.Input.AutoConvergenceBudget = wiz3d::stereo::StepBudget(gInfo.Input.AutoConvergenceBudget, +1, m_Scale);
 					break;
 				case DECREASE_CONVERGENCE_SHIFT:
-					{
-						float delta = STEP_ONE_DIV_ZPS / 250 * m_Scale;
-						gInfo.Input.ConvergenceShift -= delta;
-					}
+					gInfo.Input.AutoConvergenceBudget = wiz3d::stereo::StepBudget(gInfo.Input.AutoConvergenceBudget, -1, m_Scale);
 					break;
-				// 0.5.0: Ctrl+Alt+Num +/- -- 5x finer than the normal step
-				// for comfort trims where even the /250 step feels too coarse.
+				// Ctrl+Alt+Num +/- (the legacy fine ConvergenceShift bindings) are retired: no-ops.
 				case INCREASE_CONVERGENCE_SHIFT_FINE:
-					{
-						float delta = STEP_ONE_DIV_ZPS / 1250 * m_Scale;
-						gInfo.Input.ConvergenceShift += delta;
-					}
-					break;
 				case DECREASE_CONVERGENCE_SHIFT_FINE:
-					{
-						float delta = STEP_ONE_DIV_ZPS / 1250 * m_Scale;
-						gInfo.Input.ConvergenceShift -= delta;
-					}
 					break;
 				}
 #undef OFFSET

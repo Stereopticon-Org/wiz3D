@@ -40,6 +40,29 @@ void push_backCommand(TShaderList& shader, char* command)
 	shader.push_back(ShaderInstruction((unsigned*)&instructionData[0], instructionData.size() * sizeof(DWORD)));
 }
 
+//--- and rN.y, rN.y, l(1.0): turns the mask "lt rN.y" writes (0xFFFFFFFF, a NaN read as a float) into 1.0 and keeps 0 as
+//--- 0.0, so it can scale the shift. Encoded here: ShaderProcessor assembles no "and" and no immediate operand.
+void push_backMaskToOne(TShaderList& shader, unsigned reg)
+{
+	const unsigned temp = ENCODE_D3D10_SB_OPERAND_NUM_COMPONENTS(D3D10_SB_OPERAND_4_COMPONENT) |
+						  ENCODE_D3D10_SB_OPERAND_TYPE(D3D10_SB_OPERAND_TYPE_TEMP) |
+						  ENCODE_D3D10_SB_OPERAND_INDEX_DIMENSION(D3D10_SB_OPERAND_INDEX_1D) |
+						  ENCODE_D3D10_SB_OPERAND_INDEX_REPRESENTATION(0, D3D10_SB_OPERAND_INDEX_IMMEDIATE32);
+	unsigned data[] = {
+		ENCODE_D3D10_SB_OPCODE_TYPE(D3D10_SB_OPCODE_AND) | ENCODE_D3D10_SB_TOKENIZED_INSTRUCTION_LENGTH(7),
+		temp | ENCODE_D3D10_SB_OPERAND_4_COMPONENT_SELECTION_MODE(D3D10_SB_OPERAND_4_COMPONENT_MASK_MODE) |
+			ENCODE_D3D10_SB_OPERAND_4_COMPONENT_MASK(D3D10_SB_OPERAND_4_COMPONENT_MASK_Y),
+		reg,
+		temp | ENCODE_D3D10_SB_OPERAND_4_COMPONENT_SELECTION_MODE(D3D10_SB_OPERAND_4_COMPONENT_SELECT_1_MODE) |
+			ENCODE_D3D10_SB_OPERAND_4_COMPONENT_SELECT_1(D3D10_SB_4_COMPONENT_Y),
+		reg,
+		ENCODE_D3D10_SB_OPERAND_NUM_COMPONENTS(D3D10_SB_OPERAND_1_COMPONENT) |
+			ENCODE_D3D10_SB_OPERAND_TYPE(D3D10_SB_OPERAND_TYPE_IMMEDIATE32) |
+			ENCODE_D3D10_SB_OPERAND_INDEX_DIMENSION(D3D10_SB_OPERAND_INDEX_0D),
+		0x3F800000u };   // 1.0f
+	shader.push_back(ShaderInstruction(data, sizeof(data)));
+}
+
 //--- return false if modification failed --- 
 bool ModifyShader( const TShaderList& originalShader, unsigned outputRegisterIndex, bool AddZNearCheck, TShaderList& modifiedShader, ModifiedShaderData& MData)
 {
@@ -160,6 +183,8 @@ bool ModifyShader( const TShaderList& originalShader, unsigned outputRegisterInd
 				// lt tmpReg1.y, const_ZNear.w, tmpReg0.w
 				sprintf(s, "lt r%i.y, cb%i[%i].w, r%i.w", tmpReg[1], freeCBIndex, MData.ZNearRegister, tmpReg[0]);
 				push_backCommand(modificationCommands, s);
+				// and tmpReg1.y, tmpReg1.y, l(1.0)
+				push_backMaskToOne(modificationCommands, tmpReg[1]);
 				// mad tmpReg0.x, tmpReg1.y, tmpReg1.x, tmpReg0.x
 				sprintf(s, "mad r%i.x, r%i.y, r%i.x, r%i.x", tmpReg[0], tmpReg[1], tmpReg[1], tmpReg[0]);
 				push_backCommand(modificationCommands, s);
@@ -168,6 +193,8 @@ bool ModifyShader( const TShaderList& originalShader, unsigned outputRegisterInd
 				// lt tmpReg1.y, const_dp4.w, tmpReg0.w
 				sprintf(s, "lt r%i.y, cb%i[%i].w, r%i.w", tmpReg[1], freeCBIndex, MData.dp4VectorRegister, tmpReg[0]);
 				push_backCommand(modificationCommands, s);
+				// and tmpReg1.y, tmpReg1.y, l(1.0)
+				push_backMaskToOne(modificationCommands, tmpReg[1]);
 				// mul tmpReg1.y, tmpReg1.y, const_dp4.x
 				sprintf(s, "mul r%i.y, r%i.y, cb%i[%i].x", tmpReg[1], tmpReg[1], freeCBIndex, MData.dp4VectorRegister);
 				push_backCommand(modificationCommands, s);
@@ -177,6 +204,7 @@ bool ModifyShader( const TShaderList& originalShader, unsigned outputRegisterInd
 				// mad tmpReg0.x, tmpReg1.x, tmpReg1.y, tmpReg0.x
 				sprintf(s, "mad r%i.x, r%i.x, r%i.y, r%i.x", tmpReg[0], tmpReg[1], tmpReg[1], tmpReg[0]);
 				push_backCommand(modificationCommands, s);
+				break;
 			default:
 				// dp4 tmpReg1.x, tmpReg0, const_dp4
 				sprintf(s, "dp4 r%i.x, r%i, cb%i[%i]", tmpReg[1], tmpReg[0], freeCBIndex, MData.dp4VectorRegister);
@@ -187,6 +215,8 @@ bool ModifyShader( const TShaderList& originalShader, unsigned outputRegisterInd
 				// lt tmpReg1.y, const_ZNear.w, tmpReg0.w
 				sprintf(s, "lt r%i.y, cb%i[%i].w, r%i.w", tmpReg[1], freeCBIndex, MData.ZNearRegister, tmpReg[0]);
 				push_backCommand(modificationCommands, s);
+				// and tmpReg1.y, tmpReg1.y, l(1.0)
+				push_backMaskToOne(modificationCommands, tmpReg[1]);
 				// mad tmpReg0.x, tmpReg1.y, tmpReg1.x, tmpReg0.x
 				sprintf(s, "mad r%i.x, r%i.y, r%i.x, r%i.x", tmpReg[0], tmpReg[1], tmpReg[1], tmpReg[0]);
 				push_backCommand(modificationCommands, s);

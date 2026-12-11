@@ -409,6 +409,8 @@
     <ClInclude Include="DX9LaserSight.h" />
     <ClInclude Include="OSDRenderer9.h" />
     <ClInclude Include="LaserSightRenderer9.h" />
+    <ClInclude Include="DepthAssist9.h" />
+    <ClInclude Include="DepthGrid9.h" />
     <ClInclude Include="TraceDisplay\WizTrace.h" />
     <ClInclude Include="TraceDisplay\WizPdhHelper.h" />
     <ClInclude Include="EnumToString.h" />
@@ -496,6 +498,7 @@
     <ClCompile Include="BaseStereoRenderer_Hook.cpp" />
     <ClCompile Include="BaseStereoRenderer_InternalClasses.cpp" />
     <ClCompile Include="BaseStereoRenderer_Main.cpp" />
+    <ClCompile Include="BaseStereoRenderer_DepthAssist.cpp" />
     <ClCompile Include="..\Shared\KatangaProducerDX9.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
@@ -529,6 +532,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="S3DWrapperD3D9.def" />
+    <None Include="res\DepthGrid.psh" />
     <CustomBuild Include="res\Shaders.psh">
       <Message Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Compiling shaders</Message>
       <Command Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">pushd "$(MSBuildProjectDirectory)" &amp;&amp; call ".\compile_shaders.bat" &amp;&amp; popd

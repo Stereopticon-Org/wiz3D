@@ -14,7 +14,9 @@
 #include "Utils.h"                    // SaveImageToFile, screenshot extensions
 #include "ProductNames.h"
 #include "OSDRenderer.h"              // on-screen display overlay
-#include "LaserSightRenderer.h"       // crosshair at convergence
+#include "LaserSightRenderer.h"       // the laser sight's sprite
+#include "StereoState.h"              // the frame's stereo state (depth assist, correlator invalidation)
+#include "SceneDepth11.h"             // the scene depth's readback, depth assist's first source
 #include "ShaderHunter.h"             // 0.4.1 hunt-mode frame boundary
 // 0.4.1 runtime profile reload — defined in S3DWrapperD3D10.cpp. Forward-
 // declared here rather than through a header because it's a single
@@ -96,6 +98,11 @@ SwapChain11Proxy::~SwapChain11Proxy()
     for (ID3D11Query*& q : m_frameEvents) if (q) { q->Release(); q = nullptr; }
     if (m_osd)   { delete m_osd;   m_osd   = nullptr; }
     if (m_laser) { delete m_laser; m_laser = nullptr; }
+    delete m_depthSample;
+    m_depthSample = nullptr;
+    // The scene depth's frames end at another chain's presents from now on (SceneDepth11::Drive).
+    if (Context11Proxy* cp = m_parent ? m_parent->GetContextProxy() : nullptr)
+        if (SceneDepth11* d = cp->SceneDepthIfMade()) d->ReleaseDriver(this);
     ReleaseSRWeave(true);
     ReleaseKatanga();
     ReleaseNV3DGlasses();
@@ -220,6 +227,21 @@ Texture2D    leftTex  : register(t0);
 Texture2D    rightTex : register(t1);
 SamplerState samp     : register(s0);
 
+// The laser sight, drawn into each eye image as it is sampled, so every mode carries it at its depth: per image the
+// sprite's top-left in eye UV and the reciprocal of its size (SwapChain11Proxy::PlaceSight); off outside [0, 1].
+cbuffer wiz3D_sight : register(b0) { float4 sightL; float4 sightR; };
+Texture2D    sightTex  : register(t2);
+SamplerState sightSamp : register(s1);
+
+float4 Sight(float4 c, float2 uv, float4 r) {
+    float2 t = (uv - r.xy) * r.zw;
+    if (any(t < 0.0) || any(t > 1.0)) return c;
+    float4 s = sightTex.SampleLevel(sightSamp, t, 0);
+    return float4(lerp(c.rgb, s.rgb, s.a), s.a + c.a * (1.0 - s.a));
+}
+float4 EyeL(float2 uv) { return Sight(leftTex.Sample(samp, uv), uv, sightL); }
+float4 EyeR(float2 uv) { return Sight(rightTex.Sample(samp, uv), uv, sightR); }
+
 // Modes 1 (Half SBS, default) and 2 (Full SBS). Left eye in left half,
 // right eye in right half; each eye UV scaled 2x horizontally.
 float4 PSMain_SBS(VSOut input) : SV_Target {
@@ -227,8 +249,8 @@ float4 PSMain_SBS(VSOut input) : SV_Target {
     float  side = step(0.5, uv.x);   // 0 = left half, 1 = right half
     float2 leftSample  = float2(uv.x * 2.0,            uv.y);
     float2 rightSample = float2((uv.x - 0.5) * 2.0,    uv.y);
-    float4 colL = leftTex.Sample (samp, leftSample);
-    float4 colR = rightTex.Sample(samp, rightSample);
+    float4 colL = EyeL(leftSample);
+    float4 colR = EyeR(rightSample);
     return lerp(colL, colR, side);
 }
 
@@ -239,8 +261,8 @@ float4 PSMain_TB(VSOut input) : SV_Target {
     float  side = step(0.5, uv.y);   // 0 = top half, 1 = bottom half
     float2 leftSample  = float2(uv.x, uv.y * 2.0);
     float2 rightSample = float2(uv.x, (uv.y - 0.5) * 2.0);
-    float4 colL = leftTex.Sample (samp, leftSample);
-    float4 colR = rightTex.Sample(samp, rightSample);
+    float4 colL = EyeL(leftSample);
+    float4 colR = EyeR(rightSample);
     return lerp(colL, colR, side);
 }
 
@@ -251,8 +273,8 @@ float4 PSMain_TB(VSOut input) : SV_Target {
 // ghosting. The Dubois coefficients are embedded as literals so no
 // constant buffer is needed at Present time.
 float4 PSMain_Anaglyph(VSOut input) : SV_Target {
-    float4 cL = leftTex.Sample (samp, input.uv);
-    float4 cR = rightTex.Sample(samp, input.uv);
+    float4 cL = EyeL(input.uv);
+    float4 cR = EyeR(input.uv);
     float3 L = pow(cL.rgb, 2.2);
     float3 R = pow(cR.rgb, 2.2);
     float r = dot(L, float3( 0.4561, 0.5008, 0.0526))
@@ -271,8 +293,8 @@ float4 PSMain_Anaglyph(VSOut input) : SV_Target {
 // sampling; the caller binds a point sampler at s0 so eye boundaries
 // aren't smeared by linear filtering.
 float4 PSMain_RowInterleaved(VSOut input) : SV_Target {
-    float4 cL = leftTex.Sample (samp, input.uv);
-    float4 cR = rightTex.Sample(samp, input.uv);
+    float4 cL = EyeL(input.uv);
+    float4 cR = EyeR(input.uv);
     bool isOddRow = (uint(input.pos.y) & 1u) != 0u;
     return isOddRow ? cR : cL;
 }
@@ -280,8 +302,8 @@ float4 PSMain_RowInterleaved(VSOut input) : SV_Target {
 // Mode 7: Column Interleaved. Like row-interleaved but on vertical
 // stripes; used by rare column-polarised displays.
 float4 PSMain_ColumnInterleaved(VSOut input) : SV_Target {
-    float4 cL = leftTex.Sample (samp, input.uv);
-    float4 cR = rightTex.Sample(samp, input.uv);
+    float4 cL = EyeL(input.uv);
+    float4 cR = EyeR(input.uv);
     bool isOddCol = (uint(input.pos.x) & 1u) != 0u;
     return isOddCol ? cR : cL;
 }
@@ -289,8 +311,8 @@ float4 PSMain_ColumnInterleaved(VSOut input) : SV_Target {
 // Mode 8: Checkerboard. XOR of x+y pixel parity; DLP-Link 3D projectors
 // decode this directly.
 float4 PSMain_Checkerboard(VSOut input) : SV_Target {
-    float4 cL = leftTex.Sample (samp, input.uv);
-    float4 cR = rightTex.Sample(samp, input.uv);
+    float4 cL = EyeL(input.uv);
+    float4 cR = EyeR(input.uv);
     bool white = ((uint(input.pos.x) + uint(input.pos.y)) & 1u) != 0u;
     return white ? cR : cL;
 }
@@ -424,7 +446,7 @@ HRESULT SwapChain11Proxy::EnsureStereoBackBuffer()
         }
     }
 
-    // The ZPS hotkey step is expressed in pixels and scaled by this width.
+    // The hotkey thread keeps the back buffer's width.
     gKbdHook.setBackBufferWidth(m_bbWidth);
     m_parent->SetPresentSize(m_bbWidth, m_bbHeight);
 
@@ -552,6 +574,7 @@ void SwapChain11Proxy::ReleaseStereoBackBuffer()
     // call it before the eye BBs go away so any in-flight CopySubresourceRegion
     // completes against still-live source textures.
     m_shiftFinder.Clear();
+    m_sfResultPending = false;
 
     if (m_realBBRTV) { m_realBBRTV->Release(); m_realBBRTV = nullptr; }
     if (m_leftSRV)   { m_leftSRV->Release();   m_leftSRV   = nullptr; }
@@ -599,7 +622,7 @@ HRESULT SwapChain11Proxy::EnsureComposite()
     if (m_compositeVS && m_compositePS_SBS && m_compositePS_TB &&
         m_compositePS_Anaglyph && m_compositePS_RowInterleaved &&
         m_compositePS_ColInterleaved && m_compositePS_Checkerboard &&
-        m_compositeSampler && m_compositeSamplerPoint) return S_OK;
+        m_compositeSampler && m_compositeSamplerPoint && m_compositeCB) return S_OK;
     if (!m_parent) return E_FAIL;
     ID3D11Device* dev = m_parent->GetReal();
     if (!dev) return E_FAIL;
@@ -676,6 +699,14 @@ HRESULT SwapChain11Proxy::EnsureComposite()
     hr = dev->CreateDepthStencilState(&dsd, &m_compositeDepthStencil);
     if (FAILED(hr)) { ReleaseComposite(); return hr; }
 
+    D3D11_BUFFER_DESC cbd = {};
+    cbd.ByteWidth      = sizeof m_sight;
+    cbd.Usage          = D3D11_USAGE_DYNAMIC;
+    cbd.BindFlags      = D3D11_BIND_CONSTANT_BUFFER;
+    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    hr = dev->CreateBuffer(&cbd, nullptr, &m_compositeCB);
+    if (FAILED(hr)) { ReleaseComposite(); return hr; }
+
     DDILog("SwapChain11Proxy::EnsureComposite: VS=%p PS(SBS=%p TB=%p Anaglyph=%p Line=%p Col=%p Checker=%p) sampler(linear=%p point=%p)\n",
            m_compositeVS, m_compositePS_SBS, m_compositePS_TB, m_compositePS_Anaglyph,
            m_compositePS_RowInterleaved, m_compositePS_ColInterleaved, m_compositePS_Checkerboard,
@@ -697,6 +728,7 @@ void SwapChain11Proxy::ReleaseComposite()
     if (m_compositePS_TB)             { m_compositePS_TB->Release();             m_compositePS_TB             = nullptr; }
     if (m_compositePS_SBS)            { m_compositePS_SBS->Release();            m_compositePS_SBS            = nullptr; }
     if (m_compositeVS)           { m_compositeVS->Release();           m_compositeVS           = nullptr; }
+    if (m_compositeCB)           { m_compositeCB->Release();           m_compositeCB           = nullptr; }
     if (m_compositeState)        { m_compositeState->Release();        m_compositeState        = nullptr; }
 }
 
@@ -738,45 +770,16 @@ void SwapChain11Proxy::DoComposite()
     m_parent->GetReal()->GetImmediateContext(&ctx);
     if (!ctx) return;
 
-    // 0.4.1 AutoFocus / LaserSight image correlator. Fires BEFORE the composite
-    // runs so m_leftBB / m_rightBB still hold the per-eye game draws (the
-    // composite doesn't touch them -- it samples via m_leftSRV / m_rightSRV --
-    // but keeping the sample point consistent with legacy DX10 / DX9 ordering).
-    // Kick when either feature is on; UpdateZPS runs only for AutoFocus.
-    const CameraPreset* p = gInfo.Input.GetActivePreset();
-    const bool wantAF    = gInfo.Input.StereoActive && p && p->AutoFocusEnable;
-    const bool wantLaser = gInfo.Input.LaserSightEnable;
-    if ((wantAF || wantLaser) && m_shiftFinder.IsInitializedSuccessfully() && m_leftBB && m_rightBB)
+    // Depth assist and the laser sight's aim, before the composite: the scene depth's reduction and the correlator read
+    // the eye images and the depth as the game left them. The frame is the snapshot both eyes were drawn with.
+    const wiz3d::stereo::StereoFrame frame = wiz3d::stereo::Frame();
+    DepthAssistFrame(ctx, frame);
+    if (gInfo.Input.LaserSightEnable)
     {
-        // Preset / separation / convergence changes invalidate the hold shift
-        // so AutoFocus doesn't drift the user's fresh adjustment back under
-        // its own time-smoothed delta. Mirrors legacy DX10 D3DDeviceWrapper.
-        const unsigned curPreset = (unsigned)gInfo.Input.ActivePreset;
-        const float    curSep    = p ? p->StereoBase    : 0.f;
-        const float    curConv   = p ? p->One_div_ZPS   : 0.f;
-        if (curPreset != m_sfLastPreset || curSep != m_sfLastSep || curConv != m_sfLastConv)
-        {
-            m_shiftFinder.SetShiftToHoldInvalid(m_shiftFrame);
-            m_sfLastPreset = curPreset;
-            m_sfLastSep    = curSep;
-            m_sfLastConv   = curConv;
-        }
-
-        m_shiftFinder.FindShift(m_leftBB, m_rightBB, m_shiftFrame);
-
-        if (wantAF &&
-            m_shiftFinder.IsCalculationComplete() &&
-            m_shiftFinder.IsCurrentShiftValid())
-        {
-            // The ZPS write races the keyboard thread's own convergence hotkey
-            // writes -- hold the hotkey lock the same way the DX9+legacy DX10
-            // paths do (BaseStereoRenderer.cpp:1842, D3DDeviceWrapper.cpp:996).
-            gKbdHook.m_Access.Enter();
-            m_parent->GetAutoFocus().UpdateZPS(&m_shiftFinder, gInfo.Input.GetActivePreset());
-            gKbdHook.m_Access.Leave();
-        }
-        ++m_shiftFrame;
+        if (!m_laser) m_laser = new LaserSightRenderer();
+        m_laser->Init(m_parent->GetReal());
     }
+    PlaceSight(frame);
 
     ID3D11DeviceContext1* ctx1 = nullptr;
     ID3DDeviceContextState* gameState = nullptr;
@@ -808,25 +811,6 @@ void SwapChain11Proxy::DoComposite()
         m_osd->TickFrame();
         m_osd->Render(ctx, m_realBBRTV, m_realBBW, m_realBBH);
     }
-    // Laser-sight crosshair overlay. Gated by gInfo.Input.LaserSightEnable
-    // internally; the renderer no-ops when off. Drawn AFTER the OSD so
-    // the crosshair is on top of any help overlay.
-    // 0.4.1: the ShiftFinder's measured per-eye pixel shift drives the
-    // crosshair into stereo-depth alignment. 0 when the correlator hasn't
-    // converged yet (first few frames or after a preset change) falls back
-    // to the legacy static-position layout.
-    if (!m_laser) m_laser = new LaserSightRenderer();
-    if (m_laser && m_laser->Init(m_parent->GetReal()))
-    {
-        int shiftPx = 0;
-        if (m_shiftFinder.IsInitializedSuccessfully() &&
-            m_shiftFinder.IsCalculationComplete() &&
-            m_shiftFinder.IsCurrentShiftValid())
-        {
-            shiftPx = m_shiftFinder.GetCurrentShift();
-        }
-        m_laser->Render(ctx, m_realBBRTV, m_realBBW, m_realBBH, shiftPx);
-    }
     if (gameState)
     {
         ctx->ClearState();   // our state holds no back-buffer view across a ResizeBuffers
@@ -838,15 +822,164 @@ void SwapChain11Proxy::DoComposite()
     ctx->Release();
 }
 
+// Once per presented frame, before the composite. The newest sample not fed before: the scene depth's readback (its
+// grid's nearest over the displayed frame and the medians under the centre and the laser sight) when it gives a nearest
+// or aim value, else, on frames the depth buffer does not serve, the correlator's centre disparity; then the loops
+// (DepthAssistLoop), every frame. The composite shows each eye image whole, so the displayed frame is the whole grid.
+void SwapChain11Proxy::DepthAssistFrame(ID3D11DeviceContext* ctx, const wiz3d::stereo::StereoFrame& frame)
+{
+    using namespace wiz3d::stereo;
+    const unsigned now = ++m_presents;
+    const bool wanted = frame.active && (frame.depthAssist != DEPTH_ASSIST_OFF || gInfo.Input.LaserSightEnable);
+    DepthAssistInput in;
+
+    // The depth buffer (Context11Proxy's SceneDepth11; it does nothing while not wanted), read at the presents of the
+    // one swap chain of this device that drives it.
+    SceneDepth11* depth = m_parent->GetContextProxy() ? m_parent->GetContextProxy()->SceneDepthSource() : nullptr;
+    const bool drives = depth && depth->Drive(this);
+    if (drives && !m_depthSample) m_depthSample = new SceneDepthSample();
+    if (drives && depth->EndOfFrame(ctx, frame, *m_depthSample))
+    {
+        const SceneDepthSample& d = *m_depthSample;
+        const DepthGrid grid = MakeDepthGrid(d.cells, kDepthGridWidth, kDepthGridHeight, kDepthGridWidth, d.skyInvW);
+        const FrameRect shown = FullFrame();
+        // The left eye's buffer is sampled; it is the game's own camera here (e 0), so the offset is 0.
+        const float offset = EyeSampleOffset(d.frame.eyeSepLeft, d.frame.convergence, m_assist.AimEstimate());
+        const float nearest = NearestInvW(grid, shown, NearestRoi());
+        const float aim = AimInvW(grid, shown, offset);
+        // A sample all sky (or empty) is none: the correlator may stand in for it (SceneDepth11::Delivering).
+        const bool usable = IsDepthSample(nearest) || IsDepthSample(aim);
+        float maxCell = 0.f;
+        if (!usable) for (float c : d.cells) if (StereoIsFinite(c) && c > maxCell) maxCell = c;
+        depth->NoteSample(usable, maxCell, grid.skyInvW);
+        // CollectDebugInformation, every 300th sample: the grid as a 16 x 9 picture, each character the nearest of a
+        // 4 x 4 block of cells ('.' sky, else a digit: distance under 20, 40, 80, ... doubling to 7 = 1280 and beyond).
+        if (gInfo.CollectDebugInformation && ++m_depthSamples % 300 == 1)
+        {
+            char pic[16 * 9 + 9 + 1];
+            int n = 0, sky = 0;
+            for (int by = 0; by < 9; ++by)
+            {
+                for (int bx = 0; bx < 16; ++bx)
+                {
+                    float m = 0.f;
+                    for (int y = by * 4; y < by * 4 + 4; ++y)
+                        for (int x = bx * 4; x < bx * 4 + 4; ++x)
+                        {
+                            const float c = d.cells[y * kDepthGridWidth + x];
+                            if (StereoIsFinite(c) && c > m) m = c;
+                        }
+                    char ch = '.';
+                    if (m > grid.skyInvW)
+                    {
+                        const float dist = 1.f / m;
+                        int k = 0;
+                        for (float lim = 20.f; k < 7 && dist >= lim; lim *= 2.f) ++k;
+                        ch = (char)('0' + k);
+                    }
+                    else ++sky;
+                    pic[n++] = ch;
+                }
+                pic[n++] = by < 8 ? '/' : 0;
+            }
+            pic[n] = 0;
+            const int c0 = (kDepthGridHeight / 2 - 1) * kDepthGridWidth + kDepthGridWidth / 2 - 1;
+            DDILog("depth grid (sample %u, frame %u): %s | sky blocks %d of 144, sky at or below invW %.4g | centre cells invW %.4g %.4g %.4g %.4g"
+                   " | map invW = %.4g + %.4g * depth, viewport depth %.3g..%.3g\n", m_depthSamples, d.frameId, pic, sky, grid.skyInvW,
+                   d.cells[c0], d.cells[c0 + 1], d.cells[c0 + kDepthGridWidth], d.cells[c0 + kDepthGridWidth + 1], d.map.a, d.map.b,
+                   d.minZ, d.maxZ);
+        }
+        if (usable)
+        {
+            in.source = DepthAssistInput::kDepthBuffer;
+            in.nearestInvW = nearest;
+            in.aimInvW = aim;
+            in.sightInvW = AimInvW(grid, shown, offset, gInfo.LaserSightXCoordinate, gInfo.LaserSightYCoordinate);
+            in.minConvergence = ConvergenceFloorFromNearPlane(NearPlaneInvW(d.map, d.minZ, d.maxZ));
+        }
+    }
+    const bool depthServes = depth && depth->Delivering();
+
+    // The correlator: a result completes on a later frame than its kick was seen, and is converted with the frame its
+    // strips were drawn in.
+    const bool correlate = wanted && !depthServes && m_shiftFinder.IsInitializedSuccessfully() && m_leftBB && m_rightBB;
+    if (m_sfResultPending && now > m_sfKickSeenAt && m_shiftFinder.IsCalculationComplete())
+    {
+        m_sfResultPending = false;
+        const CorrelatorFrames::Entry* e = m_sfFrames.Find(m_shiftFinder.KickedFrame());
+        if (in.source == DepthAssistInput::kNone && e && m_shiftFinder.IsCurrentShiftValid())
+            in = DepthAssistInput::FromCorrelator(m_shiftFinder.GetCurrentShift(), e->eyeSep, e->frame.convergence,
+                                                  (float)m_bbWidth);
+    }
+    if (correlate)
+    {
+        // Preset / separation / convergence changes invalidate the hold shift,
+        // so a shift held from before the user's fresh adjustment is never
+        // compared with one after it. Mirrors legacy DX10 D3DDeviceWrapper.
+        const unsigned curPreset = (unsigned)gInfo.Input.ActivePreset;
+        if (curPreset != m_sfLastPreset || frame.separation != m_sfLastSep || frame.convergenceManual != m_sfLastConv)
+        {
+            m_shiftFinder.SetShiftToHoldInvalid(now);
+            m_sfLastPreset = curPreset;
+            m_sfLastSep    = frame.separation;
+            m_sfLastConv   = frame.convergenceManual;
+        }
+        m_sfFrames.Note(now, frame, wiz3d::stereo::EyeSep());
+        m_shiftFinder.FindShift(m_leftBB, m_rightBB, now);
+        if (m_shiftFinder.KickCount() != m_sfSeenKicks)
+        {
+            m_sfSeenKicks = m_shiftFinder.KickCount();
+            m_sfKickSeenAt = now;
+            m_sfResultPending = true;
+        }
+    }
+    m_assist.Update(frame, in, !depth ? "no immediate context"
+                                      : SceneDepth11::WhyText(drives ? depth->WhyNot() : SceneDepth11::kOtherChain));
+}
+
+// The laser sight in each eye image at the smoothed aim depth: offset from (LaserSightXCoordinate,
+// LaserSightYCoordinate) by the disparity that eye's camera gives that depth, with the frame the images were drawn
+// with: the left eye is the game's camera (e 0), the right eye's e is the one it drew with. Screen plane until the first
+// aim sample; clamped as every overlay is (wider in front of the screen than behind).
+void SwapChain11Proxy::PlaceSight(const wiz3d::stereo::StereoFrame& frame)
+{
+    for (float* r : m_sight) { r[0] = r[1] = -16.f; r[2] = r[3] = 1.f; }
+    if (!gInfo.Input.LaserSightEnable || !m_laser || !m_laser->SpriteView() || !m_bbWidth || !m_bbHeight)
+    {
+        if (gInfo.CollectDebugInformation && gInfo.Input.LaserSightEnable && m_presents % 300 == 0)
+            DDILog("laser sight: on but not drawn (renderer %p, sprite %p, eye image %ux%u)\n", m_laser, m_laser ? m_laser->SpriteView() : nullptr,
+                   m_bbWidth, m_bbHeight);
+        return;
+    }
+    const float W = (float)m_bbWidth, H = (float)m_bbHeight, size = (float)LaserSightRenderer::kSpriteSize;
+    const float invW = m_assist.SightInvW(frame.convergence);
+    const float e[2] = { frame.eyeSepLeft, wiz3d::stereo::EyeSep() };
+    for (int i = 0; i < 2; ++i)
+    {
+        const float dx = wiz3d::stereo::ClampedOverlayOffset(e[i], frame.convergence, invW, W, wiz3d::stereo::EyeRightOnly);
+        const float x = gInfo.LaserSightXCoordinate * W + dx - 0.5f * size;
+        const float y = gInfo.LaserSightYCoordinate * H - 0.5f * size;
+        m_sight[i][0] = x / W;
+        m_sight[i][1] = y / H;
+        m_sight[i][2] = W / size;
+        m_sight[i][3] = H / size;
+    }
+    // CollectDebugInformation, every 300 presents while it is on: where it was placed.
+    if (gInfo.CollectDebugInformation && m_presents % 300 == 0)
+        DDILog("laser sight: left eye at (%.4f, %.4f), right eye at (%.4f, %.4f) of the %ux%u eye image, sprite %u px, aim distance %.4g,"
+               " convergence %.4g, right eye separation %.4g\n", m_sight[0][0], m_sight[0][1], m_sight[1][0], m_sight[1][1], m_bbWidth, m_bbHeight,
+               (unsigned)LaserSightRenderer::kSpriteSize, invW > 0.f ? 1.f / invW : 0.f, frame.convergence, e[1]);
+}
+
 void SwapChain11Proxy::DrawCompositePass(ID3D11DeviceContext* ctx,
                                          ID3D11RenderTargetView* rtv,
                                          UINT width, UINT height,
                                          OutputMode mode)
 {
-    // Unbind any SRVs that might collide with t0/t1 (the game's PSSet
+    // Unbind any SRVs that might collide with t0-t2 (the game's PSSet
     // probably already has shader inputs there). Cheap defensive clear.
-    ID3D11ShaderResourceView* nullSRVs[2] = { nullptr, nullptr };
-    ctx->PSSetShaderResources(0, 2, nullSRVs);
+    ID3D11ShaderResourceView* nullSRVs[3] = { nullptr, nullptr, nullptr };
+    ctx->PSSetShaderResources(0, 3, nullSRVs);
 
     // Composite pass setup.
     ctx->OMSetRenderTargets(1, &rtv, nullptr);
@@ -905,9 +1038,24 @@ void SwapChain11Proxy::DrawCompositePass(ID3D11DeviceContext* ctx,
         break;
     }
 
-    ID3D11ShaderResourceView* srvs[2] = { eyeL, eyeR };
-    ctx->PSSetShaderResources(0, 2, srvs);
-    ctx->PSSetSamplers(0, 1, &sampler);
+    // The laser sight goes with the image it was placed in (PlaceSight), wherever this mode shows that image.
+    ID3D11ShaderResourceView* sight = m_laser ? m_laser->SpriteView() : nullptr;
+    ID3D11SamplerState* sightSampler = m_laser ? m_laser->Sampler() : nullptr;
+    D3D11_MAPPED_SUBRESOURCE cb = {};
+    if (sight && sightSampler && SUCCEEDED(ctx->Map(m_compositeCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &cb)) && cb.pData)
+    {
+        float* f = (float*)cb.pData;
+        memcpy(f, m_sight[eyeL == m_rightSRV ? 1 : 0], 4 * sizeof(float));
+        memcpy(f + 4, m_sight[eyeR == m_rightSRV ? 1 : 0], 4 * sizeof(float));
+        ctx->Unmap(m_compositeCB, 0);
+    }
+    else sight = nullptr;
+    if (!sightSampler) sightSampler = sampler;
+    ID3D11ShaderResourceView* srvs[3] = { eyeL, eyeR, sight };
+    ctx->PSSetShaderResources(0, 3, srvs);
+    ID3D11SamplerState* samplers[2] = { sampler, sightSampler };
+    ctx->PSSetSamplers(0, 2, samplers);
+    ctx->PSSetConstantBuffers(0, 1, &m_compositeCB);
 
     ctx->VSSetShader(m_compositeVS, nullptr, 0);
     ctx->PSSetShader(ps, nullptr, 0);
@@ -971,7 +1119,7 @@ void SwapChain11Proxy::DrawCompositePass(ID3D11DeviceContext* ctx,
 
     // Unbind our SRVs so the game's next OMSetRenderTargets binding the
     // wrapped BB-RTV doesn't trip a D3D11 read/write hazard warning.
-    ctx->PSSetShaderResources(0, 2, nullSRVs);
+    ctx->PSSetShaderResources(0, 3, nullSRVs);
 }
 
 // Same config key the DX9 wrapper uses to pick its output plugin.
@@ -1573,7 +1721,7 @@ void SwapChain11Proxy::OnPresentBoundaryPost()
     Context11Proxy* ctx = m_parent->GetContextProxy();
     if (!ctx) return;
     // Before ClearFrameCommands(), so the frame report counts the recording of the frame that just presented.
-    ctx->EndFrame();
+    ctx->EndFrame(this);
     ctx->ClearFrameCommands();
     ctx->SetPresentHookActive(true);
     // 0.4.1 ShaderHunter: FrameEnd rebuilds the cycle from CRCs drawn this

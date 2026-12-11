@@ -1113,7 +1113,7 @@ NVAPI_INTERFACE Spoof_Stereo_SetSeparation(StereoHandle, float v)
 NVAPI_INTERFACE Spoof_Stereo_DecreaseSeparation(StereoHandle)
 {
     // Hotkey-style entry — always treat as user intent. Route to wiz3D's
-    // native STEP_STEREOBASE step (Num+/- equivalent magnitude).
+    // separation hotkey step (Num+/- equivalent magnitude).
     NVAPI_TRACE_EVERY("Stereo_DecreaseSeparation", "step %d", -1);
     if (ResolveWiz3DBridge() && g_Wiz3D.StepSeparation)
     {

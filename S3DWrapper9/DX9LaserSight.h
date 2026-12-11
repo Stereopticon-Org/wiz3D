@@ -21,6 +21,7 @@ public:
 
 	void	Draw(CBaseSwapChain* pSwapChain, float frameTimeDelta);
 	SIZE	GetTextureSize();
+	bool	IsLoaded() const { return m_pSightTexture != NULL; }
 
 protected:
 

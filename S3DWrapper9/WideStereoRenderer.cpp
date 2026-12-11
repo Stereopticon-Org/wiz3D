@@ -886,6 +886,7 @@ STDMETHODIMP CWideStereoRenderer::SetDepthStencilSurface(IDirect3DSurface9 * pNe
 	DEBUG_TRACE3(_T("\t DepthOffset=%s\n"), GetOffsetString(m_pDepthOffset));
 
 	m_DepthStencil.Init(pNewZStencil);
+	OnDepthStencilBound();
 
 	return hResult;
 }
@@ -1101,20 +1102,14 @@ STDMETHODIMP CWideStereoRenderer::CreateDepthStencilSurface(UINT Width, UINT Hei
 		NewWidth = Width;
 		NewHeight = Height;
 	}
-	if (!gInfo.MonoDepthStencilTextures && MultiSample == D3DMULTISAMPLE_NONE && bCreateStereo &&
-		(GINFO_REPLACEDSSURFACES || (gInfo.ExtractDepthBuffer && !GetBaseSC()->m_pLeftDepthStencilTexture)))
-	{
-		// debug texture
-		CComPtr<IDirect3DTexture9> pWideTex;
-		NSCALL(GetBaseDevice()->CreateTexture(Width, Height, 1, D3DUSAGE_DEPTHSTENCIL, 
-			GetBaseDevice()->m_DepthTexturesFormat24, D3DPOOL_DEFAULT, &pWideTex, NULL )); // use internal method
-		if (Succeded(hResult))
-		{
-			NSCALL(pWideTex->GetSurfaceLevel(0, ppSurface));
-			DEBUG_TRACE1(_T("\tReplaced DS surface by texture\n"));
-		}
-		return hResult;
-	}
+	// A sampleable wide depth texture in place of the surface: for depth assist (a surface of the presented size,
+	// whether depth assist is on yet or not), or for the legacy extract path (the first stereo surface) and the debug
+	// replacement (all). Never for a shared surface (D3D9Ex), whose handle only the real call fills. When it cannot be
+	// made, the game gets the surface it asked for.
+	bool bLegacyExtract = GINFO_REPLACEDSSURFACES || (gInfo.ExtractDepthBuffer && !GetBaseSC()->m_pLeftDepthStencilTexture);
+	if (bCreateStereo && ppSurface && !pSharedHandle && (bLegacyExtract || IsPresentedDepthSize(Width, Height)) &&
+		SUCCEEDED(CreateDepthSourceSurface(Width, Height, Format, MultiSample, ppSurface)))
+		return S_OK;
 	NSCALL_TRACE1(m_Direct3DDevice.CreateDepthStencilSurface(NewWidth, NewHeight, Format, 
 		MultiSample, MultisampleQuality, Discard, ppSurface, pSharedHandle ),
 		DEBUG_MESSAGE(_T("CreateDepthStencilSurface(Width = %d, Height = %d, Format = %s, MultiSample = %s,")
@@ -1350,14 +1345,20 @@ STDMETHODIMP CWideStereoRenderer::CreateTexture(UINT Width, UINT Height, UINT Le
 			}
 		}
 
+		// A depth-assist stand-in (CreateDepthSourceSurface) is held by the game as a plain depth-stencil surface and is
+		// never sampled by it, so it gets no narrow per-eye twins to synchronise into: only the wide surface data.
+		const bool bTwins = !(m_bDepthSourceNoTwins && (Usage & D3DUSAGE_DEPTHSTENCIL));
 		CComPtr<IDirect3DTexture9> pLeftTexture;
-		NSCALL_TRACE1(m_Direct3DDevice.CreateTexture(Width, Height, Levels, LeftUsage, LeftFormat, 
-			Pool, &pLeftTexture, pSharedHandle),
-			DEBUG_MESSAGE(_T("\tCreateTexture(Width = %d, Height = %d, Levels = %d, Usage = %s, ")
-			_T("Format = %s, Pool = %s, *ppTexture = %p, pSharedHandle = %p)"), 
-			Width, Height, Levels, GetUsageString(LeftUsage), GetFormatString(LeftFormat), 
-			GetPoolString(Pool), pLeftTexture.p, pSharedHandle));
-		NSCALL(pWideTexture->SetPrivateData(LeftTexture_GUID, pLeftTexture, sizeof(IUnknown *), D3DSPD_IUNKNOWN));
+		if (bTwins)
+		{
+			NSCALL_TRACE1(m_Direct3DDevice.CreateTexture(Width, Height, Levels, LeftUsage, LeftFormat,
+				Pool, &pLeftTexture, pSharedHandle),
+				DEBUG_MESSAGE(_T("\tCreateTexture(Width = %d, Height = %d, Levels = %d, Usage = %s, ")
+				_T("Format = %s, Pool = %s, *ppTexture = %p, pSharedHandle = %p)"),
+				Width, Height, Levels, GetUsageString(LeftUsage), GetFormatString(LeftFormat),
+				GetPoolString(Pool), pLeftTexture.p, pSharedHandle));
+			NSCALL(pWideTexture->SetPrivateData(LeftTexture_GUID, pLeftTexture, sizeof(IUnknown *), D3DSPD_IUNKNOWN));
+		}
 
 		if(Succeded(hResult))
 		{
@@ -1365,7 +1366,7 @@ STDMETHODIMP CWideStereoRenderer::CreateTexture(UINT Width, UINT Height, UINT Le
 			Size.cx = Width;
 			Size.cy = Height;
 			DWORD levelCount = pWideTexture->GetLevelCount();
-			DWORD leftLevelCount = pLeftTexture->GetLevelCount();
+			DWORD leftLevelCount = pLeftTexture ? pLeftTexture->GetLevelCount() : 0;
 			for (DWORD i = 0; i < levelCount; i++)
 			{
 				CComPtr<IDirect3DSurface9> pWideSurf;
@@ -1393,15 +1394,18 @@ STDMETHODIMP CWideStereoRenderer::CreateTexture(UINT Width, UINT Height, UINT Le
 				Size.cy = std::max(Size.cy / 2, 1l);
 				Offset.cy = Size.cy;
 			}
+		}
 
+		if(Succeded(hResult) && pLeftTexture)
+		{
 #ifndef FINAL_RELEASE
 			TCHAR buffer[128];
-			if ((Usage & D3DUSAGE_RENDERTARGET) > 0) 
+			if ((Usage & D3DUSAGE_RENDERTARGET) > 0)
 			{
 				_sntprintf_s(buffer, _TRUNCATE, _T("LeftRenderTargetTexture%d"), m_nRenderTargetTextureCounter);
 				m_nRenderTargetTexturesMonoSize += GetTextureSize(pLeftTexture);
 			}
-			else 
+			else
 			{
 				_sntprintf_s(buffer, _TRUNCATE, _T("LeftDepthStencilTexture%d"), m_nDepthStencilTextureCounter);
 				m_nDepthStencilTexturesMonoSize += GetTextureSize(pLeftTexture);
@@ -1490,6 +1494,9 @@ STDMETHODIMP CWideStereoRenderer::CreateTexture(UINT Width, UINT Height, UINT Le
 
 		CheckYouTubeTexture(Width, Height, Usage, Format, Pool, *ppTexture);
 	}
+	// A sampleable depth texture of the game's own: depth assist reads it (a stand-in is tagged by its creator).
+	if (CreateInStereo && Succeded(hResult) && (Usage & D3DUSAGE_DEPTHSTENCIL))
+		TagGameDepthTexture(*ppTexture, Width, Height, Format);
 	if ((Usage & D3DUSAGE_RENDERTARGET) > 0) 
 		m_nRenderTargetTextureCounter++;
 	else if ((Usage & D3DUSAGE_DEPTHSTENCIL) > 0) 
@@ -1584,6 +1591,8 @@ STDMETHODIMP CWideStereoRenderer::Clear(DWORD Count, CONST D3DRECT * pRects, DWO
 	HRESULT hResult = S_OK;
 	if (GINFO_LOCKABLEDEPTHSTENCIL)
 		Flags &= ~D3DCLEAR_STENCIL;
+	if (Flags & D3DCLEAR_ZBUFFER)
+		OnDepthClear(Z);
 	if ((Flags & D3DCLEAR_ZBUFFER) && gInfo.ExtractDepthBuffer &&
 		(GetBaseDevice()->m_DepthStencil.m_pMainSurf == GetBaseSC()->m_pMainDepthStencilSurface))
 		GetWideSC()->CheckDepthBuffer();
@@ -2060,6 +2069,8 @@ STDMETHODIMP CWideStereoRenderer::StretchRect(
 	IDirect3DSurface9 *pDestSurface, CONST RECT * pDestRect, D3DTEXTUREFILTERTYPE Filter ) 
 {
 	HRESULT hResult = S_OK;
+	if (StretchRectDepthSource(pSourceSurface, pSourceRect, pDestSurface, pDestRect, hResult))
+		return hResult;
 	CONST SIZE* pSourceOffset = GetOffset(pSourceSurface);
 	CONST SIZE* pDestOffset = GetOffset(pDestSurface);
 	BOOL bWideSource = pSourceOffset != NULL; 

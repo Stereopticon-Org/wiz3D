@@ -89,6 +89,12 @@ struct FgInputs { uint64_t frame = kNoFrame; uint32_t slot = 0; Tagged in[2]; };
 std::mutex s_tagLock;                           // FgState::pending, region, sets
 std::atomic<uint64_t> s_presentFrame{ kNoFrame };     // the frame of the PresentStart marker before a present
 
+// The game's presents into Streamline, one per frame it drew, and how many of them the layer's presents have taken
+// (FgNewFrame); the layer's presents since it last took one.
+std::atomic<uint64_t> s_gamePresents{ 0 };
+std::atomic<uint64_t> s_framesTaken{ 0 };
+std::atomic<uint32_t> s_presentsSinceTaken{ 0 };
+
 // sl::FrameToken's one virtual, operator uint32_t. The object itself is no identity: Streamline has six, reused in turn,
 // and hands out another for the same frame when a second thread asked for a different one in between.
 uint64_t FrameOf(const void* token) { return token ? (**(uint32_t(***)(const void*))token)(token) : kNoFrame; }
@@ -473,6 +479,7 @@ bool Compose(DeviceData* d, VkQueue queue, const VkPresentInfoKHR* pi, const FgI
 VKAPI_ATTR VkResult VKAPI_CALL Hooked_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pi)
 {
     DeviceData* d = s_fg.d;
+    s_gamePresents.fetch_add(1, std::memory_order_relaxed);
     if (!s_on || !d || !d->stereoEnabled || !pi) return s_origPresent(queue, pi);
     s_fg.presentThread = GetCurrentThreadId();
     // This present's own inputs, by its marker's frame; the last tagged until one has matched (a game without markers).
@@ -611,6 +618,21 @@ std::unique_lock<std::mutex> FgQueueLock() { return s_on ? std::unique_lock<std:
 void FgSwapchainMade() { s_fg.swapchain = VK_NULL_HANDLE; }
 
 unsigned FgPresentsPerFrame() { return s_on ? s_generated + 1 : 1; }
+
+// DLSS-G presents each frame the game drew and the frames it generates, all through the layer: the first of the
+// layer's presents after a game present takes that frame. Should a game present ever bypass the hook, a frame is still
+// taken after as many presents as one frame can make.
+bool FgNewFrame()
+{
+    if (!s_on) return true;
+    const uint64_t n = s_gamePresents.load(std::memory_order_relaxed);
+    if (s_framesTaken.exchange(n) != n || s_presentsSinceTaken.fetch_add(1) + 1 >= FgPresentsPerFrame())
+    {
+        s_presentsSinceTaken = 0;
+        return true;
+    }
+    return false;
+}
 
 void FgRegion(uint32_t w, uint32_t h, VkRect2D* r)
 {

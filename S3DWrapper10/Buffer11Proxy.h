@@ -88,12 +88,12 @@ public:
     // A copy or a boxed write filled the buffer behind the shadow's back: nothing may be rebuilt from it until the
     // next whole write.
     void ForgetShadow() { m_shadow.clear(); ++m_writeSeq; }
-    // The shift is part of the key, as the eye offset is baked into the bytes: a buffer the game stops rewriting would
-    // otherwise keep an old separation.
-    bool NeedsDrawPatch(DWORD crc, float shift) const
-    { return m_patchedSeq != m_writeSeq || m_patchedCRC != crc || m_patchedShift != shift; }
-    void MarkDrawPatched(DWORD crc, float shift)
-    { m_patchedSeq = m_writeSeq; m_patchedCRC = crc; m_patchedShift = shift; }
+    // The separation and convergence are part of the key, as the shift is baked into the bytes: a buffer the game stops
+    // rewriting would otherwise keep an old one.
+    bool NeedsDrawPatch(DWORD crc, float shift, float conv) const
+    { return m_patchedSeq != m_writeSeq || m_patchedCRC != crc || m_patchedShift != shift || m_patchedConv != conv; }
+    void MarkDrawPatched(DWORD crc, float shift, float conv)
+    { m_patchedSeq = m_writeSeq; m_patchedCRC = crc; m_patchedShift = shift; m_patchedConv = conv; }
     static const size_t kMaxShadowBytes = 64 * 1024;
 
     // A D3D11.1 ring constant buffer (over 4096 constants, read through ranged binds): the game writes this shadow, and
@@ -114,10 +114,12 @@ public:
         return false;
     }
     // What our in-place writes last left in the right sibling, the game's bytes they were built from, and their eye
-    // shift (Context11Proxy::MergeRightRing); sized on first use.
+    // separation, convergence and scene camera p00 (Context11Proxy::MergeRightRing); sized on first use.
     std::vector<unsigned char>& RightMirror() { return m_rightMirror; }
     std::vector<unsigned char>& GameAtRightWrite() { return m_gameAtRightWrite; }
     float& RightMirrorShift() { return m_rightMirrorShift; }
+    float& RightMirrorConv() { return m_rightMirrorConv; }
+    float& RightMirrorP00() { return m_rightMirrorP00; }
 
     // What the right sibling holds beyond the shadow bytes: forward (geometry) shifts and inverse patches applied to
     // them; plain shadow is neither. A copy into the buffer counts as unknown, i.e. shifted.
@@ -145,15 +147,17 @@ public:
     // a CB but list different right-eye registers in info->rightCBs (common in Frostbite / RAGE / UE4-era
     // engines) previously saw the second draw hit the cache under the first draw's edit, binding the wrong
     // eye-shift bytes.
-    bool NeedsRightEdit(int v, float eyeShift, float conv, DWORD crc) const
+    // p00: the scene camera's (stereo::SceneP00), which the features' camera offsets are built from.
+    bool NeedsRightEdit(int v, float eyeShift, float conv, float p00, DWORD crc) const
     {
         const EditKey& k = m_edit[v & 1];
-        return k.write != m_writeSeq || k.right != CopySeq(v) || k.shift != eyeShift || k.conv != conv || k.crc != crc;
+        return k.write != m_writeSeq || k.right != CopySeq(v) || k.shift != eyeShift || k.conv != conv || k.p00 != p00 ||
+               k.crc != crc;
     }
-    void MarkRightEdited(int v, float eyeShift, float conv, DWORD crc)
+    void MarkRightEdited(int v, float eyeShift, float conv, float p00, DWORD crc)
     {
         EditKey& k = m_edit[v & 1];
-        k.write = m_writeSeq; k.right = CopySeq(v); k.shift = eyeShift; k.conv = conv; k.crc = crc;
+        k.write = m_writeSeq; k.right = CopySeq(v); k.shift = eyeShift; k.conv = conv; k.p00 = p00; k.crc = crc;
     }
     void NoteMovedWrite() { ++m_movedSeq; }
 
@@ -176,7 +180,7 @@ private:
     unsigned       m_writeSeq = 0;
     unsigned       m_patchedSeq = 0xFFFFFFFFu;
     DWORD          m_patchedCRC = 0;
-    float          m_patchedShift = 0.f;
+    float          m_patchedShift = 0.f, m_patchedConv = 0.f;
     unsigned       m_rightForward = 0, m_rightInverse = 0;
     unsigned       m_invCheckSeq = 0xFFFFFFFFu;
     float          m_invCheckShift = 0.f, m_invCheckConv = 0.f;
@@ -185,13 +189,13 @@ private:
     std::vector<unsigned char> m_ringShadow;
     std::vector<unsigned char> m_ringForeign;
     std::vector<unsigned char> m_rightMirror, m_gameAtRightWrite;
-    float          m_rightMirrorShift = 0.f;
+    float          m_rightMirrorShift = 0.f, m_rightMirrorConv = 0.f, m_rightMirrorP00 = 0.f;
     std::vector<MatrixTarget> m_learned;
     std::bitset<256> m_lightRegs, m_cameraRegs;
     unsigned       m_rightSeq = 0;
     ID3D11Buffer*  m_realRightMoved = nullptr;   // owned, RightCopy(1)
     unsigned       m_movedSeq = 0;
-    struct EditKey { unsigned write = ~0u, right = ~0u; float shift = 0.f, conv = 0.f; DWORD crc = 0; };
+    struct EditKey { unsigned write = ~0u, right = ~0u; float shift = 0.f, conv = 0.f, p00 = 0.f; DWORD crc = 0; };
     EditKey        m_edit[2];
     unsigned       CopySeq(int v) const { return (v & 1) ? m_movedSeq : m_rightSeq; }
 };

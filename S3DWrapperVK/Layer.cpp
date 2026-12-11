@@ -563,6 +563,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateDevice(
     // Core 1.3 functions that also ship as an EXT alias, which the KHR fallback above does not cover.
     if (!d->CmdBindVertexBuffers2)
         d->CmdBindVertexBuffers2 = (PFN_vkCmdBindVertexBuffers2)nextGDPA(*pDevice, "vkCmdBindVertexBuffers2EXT");
+    // Push descriptors are core in 1.4 under the unsuffixed names, which a game may use without the KHR extension.
+    if (!d->CmdPushDescriptorSetKHR)
+        d->CmdPushDescriptorSetKHR = (PFN_vkCmdPushDescriptorSetKHR)nextGDPA(*pDevice, "vkCmdPushDescriptorSet");
+    if (!d->CmdPushDescriptorSetWithTemplateKHR)
+        d->CmdPushDescriptorSetWithTemplateKHR =
+            (PFN_vkCmdPushDescriptorSetWithTemplateKHR)nextGDPA(*pDevice, "vkCmdPushDescriptorSetWithTemplate");
     // Optional state functions, under their core, KHR or EXT names.
 #define X(name) d->name = (PFN_vk##name)nextGDPA(*pDevice, "vk" #name); \
                 if (!d->name) d->name = (PFN_vk##name)nextGDPA(*pDevice, "vk" #name "KHR"); \
@@ -582,11 +588,17 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateDevice(
         d->familyProps.resize(families);
         inst->GetPhysicalDeviceQueueFamilyProperties(physDev, &families, d->familyProps.data());
     }
+    for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; ++i)
+    {
+        const uint32_t f = pCreateInfo->pQueueCreateInfos[i].queueFamilyIndex;
+        if (std::find(d->createdFamilies.begin(), d->createdFamilies.end(), f) == d->createdFamilies.end()) d->createdFamilies.push_back(f);
+    }
     {
         std::lock_guard<std::mutex> g(s_lock);
         s_devices[DispatchKey(*pDevice)] = d;
     }
 
+    for (const char* e : exts) if (strcmp(e, VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME) == 0) { d->descriptorBuffers = true; break; }
     d->externalMemoryWin32 = extMem;
     d->externalSemaphoreWin32 = extSem;
     d->dedicatedImageAliasing = aliasing;
@@ -605,16 +617,19 @@ static VKAPI_ATTR VkResult VKAPI_CALL Hook_CreateDevice(
         DataInput savedInput = gInfo.Input;
         ReadCurrentProfile(d->props.vendorID);
         FamiliesLoadProfile();
-        const CameraPreset* loaded = gInfo.Input.GetActivePreset();
-        if (!loaded || loaded->StereoBase == 0.f)
+        // Input the shift cannot render with (an active preset out of range, a value that is not finite, a convergence
+        // of 0, which has no zero-parallax plane) keeps what was already in gInfo. A separation of 0 is a setting.
+        const unsigned active = (unsigned)gInfo.Input.ActivePreset;
+        const CameraPreset* loaded = active < 3 ? &gInfo.Input.Preset[active] : nullptr;
+        if (!loaded || !_finite(gInfo.Input.Separation) || !_finite(loaded->Convergence) || loaded->Convergence == 0.f)
         {
             Log("Profile: discarded the loaded profile (%s), keeping what was already in gInfo\n",
-                loaded ? "StereoBase is 0" : "no active preset");
+                loaded ? "no usable separation and active preset convergence" : "no active preset");
             gInfo.Input = savedInput;
         }
         const CameraPreset* act = gInfo.Input.GetActivePreset();
-        Log("Profile: StereoBase=%.6f One_div_ZPS=%.6f eyeShift=%.6f DetectInverseMatrix=%d RTMode=%d DriverDirectory='%S'\n",
-            act ? act->StereoBase : 0.f, act ? act->One_div_ZPS : 0.f, wiz3D_GetEffectiveEyeShift(),
+        Log("Profile: Separation=%.4f Convergence=%.4f DepthAssist=%d budget=%.4f DetectInverseMatrix=%d RTMode=%d DriverDirectory='%S'\n",
+            gInfo.Input.Separation, act->Convergence, act->DepthAssist, gInfo.Input.AutoConvergenceBudget,
             (int)gInfo.DetectInverseMatrix, (int)gInfo.RenderTargetCreationMode, gInfo.DriverDirectory);
         // ReadCurrentProfile() fires EnsureVulkanImplicitLayerRegistered()
         // internally (0.5.1), so profile-matched Vulkan apps register the
@@ -698,9 +713,23 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroyDevice(VkDevice device, const VkAl
         Log("  weaver released\n");
         for (auto& kv : d->presentPools) d->DestroyCommandPool(device, kv.second, nullptr);
         while (!d->cmdStates.empty()) CmdStateFree(d, d->cmdStates.begin()->first);
+        // Siblings of game images destroyed within the last few presents, not yet drained: the device is idle.
+        for (const RetiredImage& ri : d->retiredImages)
+        {
+            d->DestroyImage(device, ri.image, nullptr);
+            if (ri.memory) d->FreeMemory(device, ri.memory, nullptr);
+        }
+        d->retiredImages.clear();
         ShadowPoolsDestroy(d);
         StereoParamsDestroy(d);
         if (d->constants) ConstantsDestroy(d);
+        // The transfer rings the constants mirrors and the stereo buffer writes are submitted from.
+        for (auto& kv : d->xferRings)
+        {
+            for (VkFence f : kv.second.fences) if (f) d->DestroyFence(device, f, nullptr);
+            if (kv.second.pool) d->DestroyCommandPool(device, kv.second.pool, nullptr);
+        }
+        d->xferRings.clear();
         TwinsDestroy(d);
         TilesDestroy(d);
         FgDestroy(d);
@@ -710,6 +739,7 @@ static VKAPI_ATTR void VKAPI_CALL Hook_DestroyDevice(VkDevice device, const VkAl
     LaserSightDestroy(d);
     NgxMvTwinDestroy(d);
     AutoFocusDestroyAll();
+    DepthSourceDestroy(d);
     d->DestroyDevice(device, pAllocator);
     Log("  device destroyed\n");
     ::wiz3d::ZondisionShutdown();

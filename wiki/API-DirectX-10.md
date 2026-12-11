@@ -18,6 +18,10 @@ Most titles tagged DX10/11 in the README ran on DX11 at test time. Pure-DX10 tes
 
 Please report DX10-exclusive titles via [GitHub Issues](https://github.com/Stereopticon-Org/wiz3D/issues) so we can split them out here.
 
+## Stereo controls
+
+The [hotkeys](Hotkeys) are the DX11 ones, convergence included. Two differences: auto-convergence and autofocus on DX10 compare the left and right images at the centre of the screen and never read the depth buffer, and the laser sight is not drawn.
+
 ## Related
 
 - The constant-buffer shift strategy for DX10 is tracked as task #62 (layout-aware CB shift in Buffer10Proxy).

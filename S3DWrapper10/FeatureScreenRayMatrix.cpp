@@ -58,14 +58,15 @@ std::vector<Named> ParseNames(const ProfileEntry& e, const char* attr, const cha
     return out;
 }
 
-// The right eye's clip-x shear b of the camera the ray belongs to: r0 = right/p00, r2 = the unit forward at depth 1.
+// A camera's ray (r0 = right/p00, r2 = the unit forward at depth 1) takes the right eye's clip-x shear b = eyeShift, its
+// separation e whatever the camera's p00; false = not camera-shaped.
 bool RayShear(const float* r, float eyeShift, float& b)
 {
     const float n0 = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
     const float n2 = sqrtf(r[8] * r[8] + r[9] * r[9] + r[10] * r[10]);
     if (!(n0 > 1e-6f) || fabsf(n2 - 1.f) > 0.05f) return false;
     if (fabsf(r[0] * r[8] + r[1] * r[9] + r[2] * r[10]) > 0.05f * n0 * n2) return false;
-    b = eyeShift / n0;
+    b = eyeShift;
     return true;
 }
 
@@ -105,7 +106,7 @@ public:
     {
         const ShaderAnalysis11Result* shader = ctx.EditingShader();
         if (!shader || ctx.EditAtDispatch()) return false;
-        const float eyeShift = wiz3D_GetEffectiveEyeShift() * ctx.EyeShiftSign();
+        const float eyeShift = ctx.DrawEyeSep(false);
         bool edited = false;
         // ndc_left = ndc_right - b + b*C/w: the -b is r2 -= b*r0.
         for (int off : Offsets(*shader, m_rays, cbuffer))
@@ -124,15 +125,15 @@ public:
         ctx.RetryEdit();   // these follow the vertex stage's ray, not only these bytes
         float b = 0.f;
         const float* ray = BoundRay(ctx, eyeShift, b);
-        // Without rays the scene camera's shear serves the Screen matrices; consumers and positions need a ray's axis.
-        if (!ray && m_rays.empty() && !screens.empty()) { b = stereo::FallbackB(eyeShift); ++m_fromCamera; }
+        // Without rays the Screen matrices take the frame's shear; consumers and positions need a ray's axis.
+        if (!ray && m_rays.empty() && !screens.empty()) { b = eyeShift; ++m_fromCamera; }
         else if (!ray)
         {
             if (!screens.empty() || !uses.empty()) ++m_noRay;
             return edited;
         }
-        // The b*C/w term is the fixed position offset b*C*r0 of the ray's camera.
-        const float c = stereo::Convergence();
+        // The b*C/w term is the fixed position offset b*C*r0 of the ray's camera (r0 = right/p00: e*C/p00 along right).
+        const float c = ctx.DrawConvergence(false);
         for (int off : screens)
         {
             if ((size_t)off + 64 > size) continue;

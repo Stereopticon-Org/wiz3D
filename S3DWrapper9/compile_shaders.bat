@@ -12,4 +12,10 @@ REM /DDYNAMIC_CONSTANTS
 
 @fxc.exe res\shaders.psh /nologo /Tvs_2_0 /EVSFont /FhShaders\VSFont.h
 @fxc.exe res\shaders.psh %PARAMS% /EPSFont /FhShaders\PSFont.h
+
+@fxc.exe res\DepthGrid.psh %PARAMS% /EdepthGridFirst /FhShaders\depthGridFirst.h
+@fxc.exe res\DepthGrid.psh /nologo /Tps_2_a /EdepthGridFirstRAWZ /FhShaders\depthGridFirstRAWZ.h
+@fxc.exe res\DepthGrid.psh %PARAMS% /EdepthGridMax /FhShaders\depthGridMax.h
+@fxc.exe res\DepthGrid.psh %PARAMS% /EdepthCopy /FhShaders\depthCopy.h
+@fxc.exe res\DepthGrid.psh %PARAMS% /EdepthCopyRAWZ /FhShaders\depthCopyRAWZ.h
 @pause

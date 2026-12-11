@@ -344,7 +344,6 @@
 		<CheckShadowMatrix Value="0"/>
 		<CheckInverseLR Value="0"/>
 		<FixNone16x9TextPosition Value="0"/>
-		<SeparationScale Value="1.0"/>
 		<ScaleSeparationForSmallViewPorts Value="1.0"/>
 		<SearchFrameSizeX Value="512"/>
 		<SearchFrameSizeY Value="64"/>
@@ -361,44 +360,65 @@
 		<LaserSightEnable Value="0" />
 		<DontLockMouse Value="0"/>
 
+		<!-- Separation, one value per game: depth strength, the disparity of the far background
+		     as a fraction of the screen width (0.05 = 5%). 0 to 0.25; Num + / Num - step it by
+		     0.25% and the game's UserProfile.xml keeps the result. Always written positive: a
+		     preset with a negative convergence (a game whose depth runs the other way) renders it
+		     negative. -->
+		<Separation Value="0.05"/>
+
+		<!-- Auto-convergence budget, one value per game: how far the nearest object may
+		     pop out of the screen, per eye, as a fraction of the eye image width, before
+		     auto-convergence pulls the screen plane in. 0.005 to 0.10; Alt + Num + / Alt + Num -
+		     step it by 0.0025 and the game's UserProfile.xml keeps the result. -->
+		<AutoConvergenceBudget Value="0.025"/>
+
+		<!-- Depth assist and the laser sight read the game's depth buffer when this is 1 (the default).
+		     0 leaves the game's depth buffer untouched; the colour correlator is then their source. -->
+		<DepthAssistDepthBuffer Value="1"/>
+
+		<!-- Three convergence presets, picked with Num 7 / Num 8 / Num 9; Num 7 (Index 0) is
+		     active at start. Index 0 is the base: the game's tuned convergence where its profile
+		     has one. Index 1 and Index 2 are half and double the base, with the base's
+		     DepthAssist, unless a profile sets them; a profile can set any element of any of
+		     them. Only the base is defined here.
+		     Convergence: distance of the screen plane (zero parallax). Shift + Num + /
+		                  Shift + Num - multiply or divide the active preset's by 1.02. It
+		                  moves only the screen plane, not the depth of the background.
+		     DepthAssist: AutoConvergence (pull the screen plane in when something comes too
+		                  close; the default), AutoFocus (keep what is at the centre of the
+		                  screen at its depth) or Off. Num / cycles the three. -->
 		<Presets>
 			<Preset Index="0">
-				<One_div_ZPS Value="0.1" />
-				<StereoBase Value="0.16" />
-				<AutoFocusEnable Value="0" />
-			</Preset>
-			<Preset Index="1">
-				<One_div_ZPS Value="0.1" />
-				<StereoBase Value="0.16" />
-				<AutoFocusEnable Value="0" />
-			</Preset>
-			<Preset Index="2">
-				<One_div_ZPS Value="0.1" />
-				<StereoBase Value="0.16" />
-				<AutoFocusEnable Value="0" />
+				<Convergence Value="10" />
+				<DepthAssist Value="AutoConvergence" />
 			</Preset>
 		</Presets>
 
 		<Keys>
 			<!-- Default: 106 Num * -->
 			<ToggleStereo Key="106"/>
-			<!-- Default: 363 Shift + Num + -->
+			<!-- Default: 363 Shift + Num +   (the active preset's convergence x 1.02) -->
 			<ZPSIncrease Key="363"/>
-			<!-- Default: 365 Shift + Num - -->
+			<!-- Default: 365 Shift + Num -   (the active preset's convergence / 1.02) -->
 			<ZPSDecrease Key="365"/>
-			<!-- Default: 107 Num + -->
+			<!-- Default: 107 Num +   (separation + 0.25% of the screen width) -->
 			<StereoBaseIncrease Key="107"/>
-			<!-- Default: 109 Num - -->
+			<!-- Default: 109 Num -   (separation - 0.25% of the screen width) -->
 			<StereoBaseDecrease Key="109"/>
-			<!-- Default: 103 Num 7 -->
+			<!-- Default: 1131 Alt + Num +   (auto-convergence budget + 0.25%) -->
+			<ConvergenceShiftIncrease Key="1131"/>
+			<!-- Default: 1133 Alt + Num -   (auto-convergence budget - 0.25%) -->
+			<ConvergenceShiftDecrease Key="1133"/>
+			<!-- Default: 103 Num 7   (convergence preset 1: the base) -->
 			<SetPreset1 Key="103"/>
-			<!-- Default: 104 Num 8 -->
+			<!-- Default: 104 Num 8   (convergence preset 2: half the base by default) -->
 			<SetPreset2 Key="104"/>
-			<!-- Default: 105 Num 9 -->
+			<!-- Default: 105 Num 9   (convergence preset 3: double the base by default) -->
 			<SetPreset3 Key="105"/>
 			<!-- Default: 631 Ctrl + F8 -->
 			<SwapEyes Key="631"/>
-			<!-- Default: 111 Num / -->
+			<!-- Default: 111 Num /   (cycle the active preset's depth assist: AutoConvergence, AutoFocus, Off) -->
 			<ToggleAutoFocus Key="111"/>
 			<!-- Default: 623 Ctrl + Num / -->
 			<ToggleLaserSight Key="623"/>

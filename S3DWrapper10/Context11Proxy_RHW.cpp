@@ -19,18 +19,21 @@ namespace wiz3d
 bool Context11Proxy::SceneZRowFromBoundVS(float& m22, float& m23)
 {
     const CBEyeSlots& s = m_cbSlots[ST_VS];
-    const float scene = s_camP00 > 0.f ? s_camP00 : s_sceneP00;
+    const float scene = stereo::CameraTestP00();
     for (UINT slot = 0; slot < s.high && slot < kMaxCBs; ++slot)
     {
         Buffer11Proxy* b = s.proxy[slot];
         if (!b) continue;
         const bool ring = b->IsRing();
         if (!ring && b->Shadow().empty()) continue;
+        // A ranged bind (11.1 first constant) places the shader's register 0 that far into the buffer, ring or not.
         const size_t base = s.num[slot] ? (size_t)s.first[slot] * 16 : 0;
-        size_t size = ring ? (s.num[slot] ? (size_t)s.num[slot] * 16 : 0) : b->Shadow().size();
-        if (ring && base + size > b->RingSize()) size = b->RingSize() > base ? b->RingSize() - base : 0;
+        const size_t avail = ring ? b->RingSize() : b->Shadow().size();
+        size_t size = s.num[slot] ? (size_t)s.num[slot] * 16 : (ring ? 0 : avail);
+        if (base + size > avail) size = avail > base ? avail - base : 0;
         if (size > 64 * 16) size = 64 * 16;
-        const unsigned char* bytes = ring ? b->RingData() + base : b->Shadow().data();
+        if (!size) continue;
+        const unsigned char* bytes = (ring ? b->RingData() : b->Shadow().data()) + base;
         for (size_t off = 0; off + 64 <= size; off += 16)
             for (int t = 0; t < 2; ++t)
             {
@@ -237,13 +240,12 @@ bool Context11Proxy::BindClipSpaceShift(int mode)
         return false;
     // Mode 3: a sprite the shader builds draws its right eye through the twin that measures its world position's depth.
     if (mode == 3 && info->clipSpaceBuilt && !info->clipSpacePosition) return BindSpriteDepth(info);
-    const float p00 = s_camP00 > 0.f ? s_camP00 : s_sceneP00;
     float m22 = 0.f, m23 = 0.f;
     if (!SceneZRowFromBoundVS(m22, m23))
     {
         if (s_sceneZRowFrame && s_frameId - s_sceneZRowFrame <= 1) { m22 = s_sceneZRow[0]; m23 = s_sceneZRow[1]; }
     }
-    if (!(p00 > 0.f) || m23 == 0.f)
+    if (m23 == 0.f)
     {
         ++m_clipSpaceNoCameraThisFrame;
         return false;
@@ -260,13 +262,15 @@ bool Context11Proxy::BindClipSpaceShift(int mode)
     ClipSpaceDepth depth = {};
     // Mode 1 reads the depth under a sprite without a z of its own; 2 and 3 put a pass-through sprite at infinity.
     const bool haveDepth = mode == 1 && ClipSpaceDepthViews(depth);
-    const float eyeShift = wiz3D_GetEffectiveEyeShift() * ProfileShaderMultiplier(m_parent, m_boundVS) * EyeShiftSign();
-    const float b = eyeShift * p00, m41 = EyeOffsetM41(eyeShift) * p00;
-    // x += k.x + k.y * z, clamped between the shift at 0.25 m and the one at infinity (b); without a depth to read,
-    // a z of 0 is taken as infinity.
-    float k[8] = { b - m41 * m22 / m23, m41 / m23, b, b + m41 / 0.25f, (float)depth.w, (float)depth.h, 0.f, 0.f };
+    // The NDC shift b + m41 / w of the bound shader's forward shift: b = e, m41 = -e * c.
+    const float b = DrawEyeSep(true), m41 = -b * DrawConvergence(false);
+    // x += k.x + k.y * z, clamped to [k.w, k.z]: the overlay's eye-width limit in front of the screen, the shift at
+    // infinity behind it (stereo::SceneSpriteShiftBounds: a scene sprite stays on the sky); without a depth to read, a z
+    // of 0 is taken as infinity.
+    float lo = 0.f, hi = 0.f;
+    stereo::SceneSpriteShiftBounds(b, lo, hi);
+    float k[8] = { b - m41 * m22 / m23, m41 / m23, hi, lo, (float)depth.w, (float)depth.h, 0.f, 0.f };
     if (!haveDepth) { k[0] = b; k[1] = 0.f; k[4] = k[5] = 0.f; }
-    if (k[3] > k[2]) k[3] = k[2];
     for (int i = 0; i < 4; ++i) m_clipSpaceK[i] = k[i];
     D3D11_MAPPED_SUBRESOURCE m = {};
     if (FAILED(m_real->Map(m_clipSpaceCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)) || !m.pData) return false;
@@ -406,11 +410,10 @@ bool Context11Proxy::BindSpriteDepth(const ShaderAnalysis11Result* info)
     int effWorldInput, effCameraCB, effCameraReg;
     EffectiveSpriteDepthFields(info, effWorldInput, effCameraCB, effCameraReg);
     if (effWorldInput < 0) return false;
-    const float p00 = s_camP00 > 0.f ? s_camP00 : s_sceneP00;
     float row[4];
-    if (!(p00 > 0.f) || !SpriteDepthRow(info, row)) { ++m_clipSpaceNoCameraThisFrame; return false; }
-    const float eyeShift = wiz3D_GetEffectiveEyeShift() * ProfileShaderMultiplier(m_parent, m_boundVS) * EyeShiftSign();
-    const float k[8] = { row[0], row[1], row[2], row[3], eyeShift * p00, EyeOffsetM41(eyeShift) * p00, 0.f, 0.f };
+    if (!SpriteDepthRow(info, row)) { ++m_clipSpaceNoCameraThisFrame; return false; }
+    const float b = DrawEyeSep(true);
+    const float k[8] = { row[0], row[1], row[2], row[3], b, -b * DrawConvergence(false), 0.f, 0.f };
     if (!BindTwin(ST_VS, info, kTwinSpriteDepth, SpriteDepthPlan((unsigned)effWorldInput), k, 8)) return false;
     m_clipSpaceBound = true;
     ++m_clipSpaceDrawsThisFrame;
@@ -419,14 +422,12 @@ bool Context11Proxy::BindSpriteDepth(const ShaderAnalysis11Result* info)
 }
 
 // 0.5.0 <FixedDepth Value="X"/> — static per-shader depth, no world-pos read.
-// Simplest primitive; plan is a single ADD of cb[0].x to clip-space x.
+// Simplest primitive; plan is a single ADD of cb[0].x to clip-space x: the
+// profile's value times the bound draw's clip separation.
 bool Context11Proxy::BindFixedDepth(const ShaderAnalysis11Result* info, float depth)
 {
     if (!info || !m_parent) return false;
-    const float p00 = s_camP00 > 0.f ? s_camP00 : s_sceneP00;
-    if (!(p00 > 0.f)) { ++m_clipSpaceNoCameraThisFrame; return false; }
-    const float eyeShift = wiz3D_GetEffectiveEyeShift() * ProfileShaderMultiplier(m_parent, m_boundVS) * EyeShiftSign();
-    const float k[4] = { eyeShift * depth * p00, 0.f, 0.f, 0.f };
+    const float k[4] = { DrawEyeSep(true) * depth, 0.f, 0.f, 0.f };
     if (!BindTwin(ST_VS, info, kTwinFixedDepth, FixedDepthPlan(), k, 4)) return false;
     m_clipSpaceBound = true;
     ++m_clipSpaceDrawsThisFrame;
@@ -460,8 +461,7 @@ bool Context11Proxy::BindShiftUV(const ShaderAnalysis11Result* info,
                                   unsigned outputReg, unsigned component, float amount)
 {
     if (!info || !m_parent) return false;
-    const float eyeShift = wiz3D_GetEffectiveEyeShift() * ProfileShaderMultiplier(m_parent, m_boundVS) * EyeShiftSign();
-    const float k[4] = { eyeShift * amount, 0.f, 0.f, 0.f };
+    const float k[4] = { DrawEyeSep(true) * amount, 0.f, 0.f, 0.f };
     if (!BindTwin(ST_VS, info, kTwinShiftUV, ShiftUVPlan(outputReg, component), k, 4)) return false;
     m_clipSpaceBound = true;
     ++m_clipSpaceDrawsThisFrame;
@@ -788,8 +788,6 @@ bool Context11Proxy::BindClipSpaceRayShift()
     if (!info || !info->clipSpacePosition || info->rayOutput < 0 || !m_parent) return false;
     if (m_boundGS || m_boundHS || m_boundDS || m_omHasUAVs || OverlayPass()) return false;
     if (m_topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && m_topology != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP) return false;
-    const float p00 = s_camP00 > 0.f ? s_camP00 : s_sceneP00;
-    if (!(p00 > 0.f)) { ++m_clipSpaceNoCameraThisFrame; return false; }
     ID3D11GeometryShader* gs = ClipSpaceRayShader(info);
     if (!gs) return false;
     if (!m_clipSpaceCB)
@@ -799,8 +797,7 @@ bool Context11Proxy::BindClipSpaceRayShift()
         bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         if (FAILED(m_parent->GetReal()->CreateBuffer(&bd, nullptr, &m_clipSpaceCB))) { m_clipSpaceCB = nullptr; return false; }
     }
-    const float eyeShift = wiz3D_GetEffectiveEyeShift() * ProfileShaderMultiplier(m_parent, m_boundVS) * EyeShiftSign();
-    const float b = eyeShift * p00;
+    const float b = DrawEyeSep(true);
     float k[8] = { b, 0.f, b, b, 0.f, 0.f, 0.f, 0.f };
     for (int i = 0; i < 4; ++i) m_clipSpaceK[i] = k[i];
     D3D11_MAPPED_SUBRESOURCE m = {};
@@ -874,8 +871,9 @@ ID3D11GeometryShader* Context11Proxy::LightVolumeShader(const ShaderAnalysis11Re
     return gs;
 }
 
-// A right draw of a light volume into the tiles: the right camera sits eyeShift * conv along the view's x and its rays
-// are off-axis by eyeShift (x_right = x - eyeShift * conv, x/z = ndc / p00 - eyeShift), the sign the rays' own x scale.
+// A right draw of a light volume into the tiles: the right camera sits t = e * c / p00 along the view's x and its rays
+// are off-axis by e / p00 (x_right = x - t, x/z = ndc / p00 - e / p00), the sign the rays' own x scale; p00 the scene
+// camera's, refused while it is unknown.
 bool Context11Proxy::BindLightVolumeShift(int kind, UINT rayReg)
 {
     const ShaderAnalysis11Result* info = m_boundInfo[0];
@@ -887,6 +885,8 @@ bool Context11Proxy::BindLightVolumeShift(int kind, UINT rayReg)
     Buffer11Proxy* b = s.high ? s.proxy[0] : nullptr;
     const size_t base = s.num[0] ? (size_t)s.first[0] * 16 : 0;
     if (!b || b->IsRing() || b->Shadow().size() < base + ((size_t)rayReg + 1) * 16) { ++m_lightVolumeRefusedThisFrame; return false; }
+    const float p00 = stereo::SceneP00();
+    if (!(p00 > 0.f)) { ++m_lightVolumeRefusedThisFrame; return false; }
     ID3D11GeometryShader* gs = LightVolumeShader(info, kind);
     if (!gs) { ++m_lightVolumeRefusedThisFrame; return false; }
     size_t size = ((b->Shadow().size() - base) + 15) & ~(size_t)15;
@@ -910,8 +910,8 @@ bool Context11Proxy::BindLightVolumeShift(int kind, UINT rayReg)
     const unsigned char* game = b->Shadow().data() + base;
     const float* ray = reinterpret_cast<const float*>(game + (size_t)rayReg * 16);
     const float sign = ray[0] < 0.f ? -1.f : 1.f;
-    const float eyeShift = wiz3D_GetEffectiveEyeShift() * ProfileShaderMultiplier(m_parent, m_boundVS) * EyeShiftSign();
-    const float conv = ResolveShaderConvergence(m_parent, m_boundVS);
+    const float eyeShift = DrawEyeSep(true) / p00;   // the rays' off-axis term, view x per view z
+    const float conv = DrawConvergence(false);
     D3D11_MAPPED_SUBRESOURCE m = {};
     if (FAILED(m_real->Map(m_lightVolumePsCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)) || !m.pData) return false;
     const size_t copy = b->Shadow().size() - base < m_lightVolumePsCBSize ? b->Shadow().size() - base : m_lightVolumePsCBSize;

@@ -85,11 +85,37 @@ driver patterns; pick the one that matches the game you're setting up.
 6. (Optional) wiz3D_Config.xml: OutputMode SRWeave or HalfSBS. Other modes
    are shown as Half SBS under Vulkan. Wolfenstein II presents from a
    compute queue: it needs SRWeave, and shows no on-screen display.
-7. Hotkeys are the DX9 / DX11 ones: Numpad * toggles stereo, Numpad +/-
-   separation, Shift + Numpad +/- screen plane, Ctrl+F12 stereo screenshot,
-   Shift+F1 the hotkey list.
+7. Hotkeys are the DX9 / DX11 ones (see Stereo Controls below), plus
+   Ctrl+F12 stereo screenshot and Shift+F1 the hotkey list.
 8. The log is wiz3D_Logs\S3DWrapperVK.log in that folder, or
    %LOCALAPPDATA%\wiz3D\ when the game folder is read-only.
+
+
+## Stereo Controls (Stereo-Injector, every API)
+
+  Numpad *              Stereo on / off.
+  Numpad + / -          Separation (depth strength), 0.25% of the screen
+                        width per step. Default 5%. One value per game.
+  Shift + Numpad + / -  Convergence of the active preset: moves the screen
+                        plane further / closer. It does not change the depth
+                        of the background.
+  Numpad /              Depth assist: auto-convergence (default) ->
+                        autofocus -> off. Auto-convergence pulls the screen
+                        plane in when something comes too close; autofocus
+                        keeps the centre of the screen at its depth. Press
+                        twice from the default to turn it off.
+  Alt + Numpad + / -    How far auto-convergence lets the nearest object pop
+                        out (default 2.5%).
+  Ctrl + Numpad /       Laser sight, at the depth of the surface under it.
+  Numpad 7 / 8 / 9      Convergence presets: the game's tuned convergence
+                        (10 without a profile), half of it, double of it.
+                        Games start on Numpad 7.
+
+Your changes are saved per game in UserProfile.xml next to the game .exe.
+An older UserProfile.xml keeps its convergences, but the separation starts
+at 5%; after a save, an older wiz3D build no longer reads your tuning. An
+older wiz3D_Config.xml with three presets in it gives Numpad 8 / 9 its own
+values instead of half / double: use the new file's Presets block.
 
 
 ## HD3D Setup

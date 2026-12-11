@@ -2,6 +2,7 @@
 
 #include "StdAfx.h"
 #include "ShiftFinder11.h"
+#include "AdapterFunctions.h"  // DDILog
 
 #define INTERLACE_STEP (4)
 
@@ -14,15 +15,16 @@ ShiftFinder11::ShiftFinder11()
 
 void ShiftFinder11::Clear()
 {
-    // Stop the worker thread + free the correlator buffers BEFORE releasing
-    // the staging texture: the worker may be mid-Map on it (base::Clear
-    // joins the thread).
+    // Stop the worker thread (base::Clear wakes it to stop and joins it) and
+    // free the correlator buffers, then the staging ring.
     ShiftFinder::Clear();
 
-    if (m_staging) { m_staging->Release(); m_staging = nullptr; }
+    ReleaseStaging();
+    m_haveStrips = false;
     m_dev      = nullptr;
     m_ctx      = nullptr;
-    m_bbFormat = DXGI_FORMAT_UNKNOWN;
+    m_stagingW = m_stagingH = 0;
+    m_sourceFormat = DXGI_FORMAT_UNKNOWN;
 }
 
 HRESULT ShiftFinder11::Initialize(ID3D11Device* dev,
@@ -43,7 +45,6 @@ HRESULT ShiftFinder11::Initialize(ID3D11Device* dev,
 
     m_dev      = dev;
     m_ctx      = ctx;
-    m_bbFormat = bbFormat;
 
     // DX11 immediate context is single-threaded; the worker only runs the SSE
     // correlator over CPU-side buffers, never touches the context. Matches
@@ -65,7 +66,10 @@ HRESULT ShiftFinder11::Initialize(ID3D11Device* dev,
     m_srcBoxRight.front  = 0;
     m_srcBoxRight.back   = 1;
 
-    hr = CreateMemoryBufferTexture(m_SearchAreaSizeX, 2 * m_FrameSizeY * INTERLACE_STEP);
+    m_stagingW = (UINT)m_SearchAreaSizeX;
+    m_stagingH = (UINT)(2 * m_FrameSizeY * INTERLACE_STEP);
+    m_sourceFormat = DXGI_FORMAT_UNKNOWN;
+    hr = EnsureStaging(bbFormat);
     if (FAILED(hr))
     {
         m_bInitializationSuccessful = false;
@@ -74,23 +78,53 @@ HRESULT ShiftFinder11::Initialize(ID3D11Device* dev,
     return S_OK;
 }
 
-HRESULT ShiftFinder11::CreateMemoryBufferTexture(int width, int height)
+void ShiftFinder11::ReleaseStaging()
 {
+    for (Slot& s : m_ring)
+    {
+        if (s.tex) s.tex->Release();
+        s = Slot();
+    }
+    m_stagingFormat = DXGI_FORMAT_UNKNOWN;
+}
+
+HRESULT ShiftFinder11::EnsureStaging(DXGI_FORMAT sourceFormat)
+{
+    if (sourceFormat == m_sourceFormat) return m_ring[0].tex ? S_OK : S_FALSE;
+    ReleaseStaging();   // queued strips of the old format are dropped with it
+    m_sourceFormat = sourceFormat;
+    const DXGI_FORMAT format = CorrelatorStagingFormat(sourceFormat);
+    if (format == DXGI_FORMAT_UNKNOWN)
+    {
+        DDILog("ShiftFinder11: eye images in format %d have no luminance converter; the correlator copies nothing\n",
+               (int)sourceFormat);
+        return S_FALSE;
+    }
     if (!m_dev) return E_FAIL;
 
     D3D11_TEXTURE2D_DESC td = {};
-    td.Width            = (UINT)width;
-    td.Height           = (UINT)height;
+    td.Width            = m_stagingW;
+    td.Height           = m_stagingH;
     td.MipLevels        = 1;
     td.ArraySize        = 1;
-    td.Format           = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.Format           = format;
     td.SampleDesc.Count = 1;
     td.Usage            = D3D11_USAGE_STAGING;
     td.BindFlags        = 0;
     td.CPUAccessFlags   = D3D11_CPU_ACCESS_READ;
     td.MiscFlags        = 0;
 
-    return m_dev->CreateTexture2D(&td, nullptr, &m_staging);
+    HRESULT hr = S_OK;
+    for (Slot& s : m_ring)
+        if (FAILED(hr = m_dev->CreateTexture2D(&td, nullptr, &s.tex))) break;
+    if (FAILED(hr))
+    {
+        DDILog("ShiftFinder11: staging ring in format %d failed 0x%08lX; the correlator copies nothing\n", (int)format, hr);
+        ReleaseStaging();
+        return hr;
+    }
+    m_stagingFormat = format;
+    return S_OK;
 }
 
 void ShiftFinder11::FindShift(ID3D11Texture2D* leftBB,
@@ -98,64 +132,89 @@ void ShiftFinder11::FindShift(ID3D11Texture2D* leftBB,
                               UINT currentFrame)
 {
     if (!m_bInitializationSuccessful) return;
-    if (!leftBB || !rightBB || !m_staging || !m_ctx) return;
-    // base::FindShift gates on m_bThreadReady: the worker is idle and we may
-    // queue a new sample. Mirror the legacy DX10 guard order.
+    if (!leftBB || !rightBB || !m_ctx) return;
+
+    // The ring is in the eye images' own format family (a copy across families is dropped by the runtime).
+    D3D11_TEXTURE2D_DESC src = {};
+    leftBB->GetDesc(&src);
+    if (EnsureStaging(src.Format) != S_OK) return;
+
+    // Strips left from a run of frames without kicks describe another scene: dropped, not correlated late.
+    for (Slot& s : m_ring) if (s.pending && currentFrame - s.frame > kMaxAge) s.pending = false;
+    for (Slot& s : m_ring)
+    {
+        if (s.pending || !s.tex) continue;
+        m_ctx->CopySubresourceRegion(s.tex, 0,
+                                     (UINT)m_dstPointLeft.x, (UINT)m_dstPointLeft.y, 0,
+                                     leftBB, 0, &m_srcBoxLeft);
+        m_ctx->CopySubresourceRegion(s.tex, 0,
+                                     (UINT)m_dstPointRight.x, (UINT)m_dstPointRight.y, 0,
+                                     rightBB, 0, &m_srcBoxRight);
+        s.pending = true;
+        s.frame = currentFrame;
+        break;
+    }
+
+    // The worker reads the correlator's buffers until it is done; they are written only while it is idle.
+    // ShiftFinder::FindShift clears the ready flag before it wakes the worker, so a result is never taken as complete
+    // before the worker has run on the kick's strips.
     if (!m_bThreadReady) return;
-
-    m_ctx->CopySubresourceRegion(m_staging, 0,
-                                 (UINT)m_dstPointLeft.x, (UINT)m_dstPointLeft.y, 0,
-                                 leftBB, 0, &m_srcBoxLeft);
-    m_ctx->CopySubresourceRegion(m_staging, 0,
-                                 (UINT)m_dstPointRight.x, (UINT)m_dstPointRight.y, 0,
-                                 rightBB, 0, &m_srcBoxRight);
-
-    ShiftFinder::FindShift(currentFrame);
+    // Newest first: the first the GPU is done with is correlated, and every older one dropped with it.
+    UINT below = ~0u;
+    for (int tries = 0; tries < kRing; ++tries)
+    {
+        Slot* s = nullptr;
+        for (Slot& c : m_ring)
+            if (c.pending && c.frame < below && (!s || c.frame > s->frame)) s = &c;
+        if (!s) return;
+        below = s->frame;
+        const int r = ReadStrips(s->tex);
+        if (r == 0) continue;
+        if (r < 0) { s->pending = false; continue; }
+        for (Slot& c : m_ring) if (c.pending && c.frame <= below) c.pending = false;
+        m_haveStrips = true;
+        m_kickedFrame = below;
+        ++m_kicks;
+        ShiftFinder::FindShift(below);   // GetRTData (the strips just read), then the worker correlates them
+        return;
+    }
 }
 
 bool ShiftFinder11::GetRTData()
 {
-    if (!m_staging || !m_ctx) return false;
+    const bool have = m_haveStrips;
+    m_haveStrips = false;
+    return have;
+}
+
+int ShiftFinder11::ReadStrips(ID3D11Texture2D* staging)
+{
+    if (!staging || !m_ctx) return -1;
 
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    HRESULT hr = m_ctx->Map(m_staging, 0, D3D11_MAP_READ, 0, &mapped);
-    if (FAILED(hr) || !mapped.pData) return false;
+    HRESULT hr = m_ctx->Map(staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return 0;
+    if (FAILED(hr) || !mapped.pData) return -1;
 
     const DWORD interlacedPitch = mapped.RowPitch * INTERLACE_STEP;
     BYTE* srcL = (BYTE*)mapped.pData;
     BYTE* srcR = (BYTE*)mapped.pData + m_FrameSizeY * interlacedPitch;
 
-    // Format-specific luminance conversion. R8G8B8A8_UNORM (+ _SRGB) is the
-    // common swap-chain format; B8G8R8A8 variants map to the X8R8G8B8 (BGRX)
-    // converter -- numerically fine ignoring sRGB gamma for luminance. HDR
-    // float BBs (R16G16B16A16_FLOAT) are rare on game BBs and skipped --
-    // AutoFocus/LaserSight no-op on those until a float converter is added.
-    switch (m_bbFormat)
+    // Luminance by the staging format (CorrelatorStagingFormat: 8-bit RGBA or BGRA/BGRX only). sRGB is read as it
+    // is stored, numerically fine for luminance; B8G8R8A8 maps to the X8R8G8B8 (BGRX) converter.
+    if (CorrelatorStagingIsBgr(m_stagingFormat))
     {
-    case DXGI_FORMAT_R8G8B8A8_UNORM:
-    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-        convert_R8G8B8A8_ToMonochrome(srcL, interlacedPitch, m_ImageLeft,  m_FrameSizeX);
-        convert_R8G8B8A8_ToMonochrome(srcR, interlacedPitch, m_ImageRight, m_SearchAreaSizeX);
-        break;
-    case DXGI_FORMAT_B8G8R8A8_UNORM:
-    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
-    case DXGI_FORMAT_B8G8R8X8_UNORM:
-    case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
-    case DXGI_FORMAT_B8G8R8X8_TYPELESS:
         convert_X8R8G8B8_ToMonochrome(srcL, interlacedPitch, m_ImageLeft,  m_FrameSizeX);
         convert_X8R8G8B8_ToMonochrome(srcR, interlacedPitch, m_ImageRight, m_SearchAreaSizeX);
-        break;
-    default:
-        // Unknown format: unmap and bail without a result. The correlator
-        // will see empty buffers and leave m_bCurrentShiftValid=false.
-        m_ctx->Unmap(m_staging, 0);
-        return false;
+    }
+    else
+    {
+        convert_R8G8B8A8_ToMonochrome(srcL, interlacedPitch, m_ImageLeft,  m_FrameSizeX);
+        convert_R8G8B8A8_ToMonochrome(srcR, interlacedPitch, m_ImageRight, m_SearchAreaSizeX);
     }
 
-    m_ctx->Unmap(m_staging, 0);
-    return true;
+    m_ctx->Unmap(staging, 0);
+    return 1;
 }
 
 } // namespace wiz3d

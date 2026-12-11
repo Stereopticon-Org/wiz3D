@@ -6,57 +6,12 @@
 #include "ImageProcessing.h"
 #include "..\CommonUtils\System.h"
 
-float AutoFocus::UpdateZPS(ShiftFinder* pShift, CameraPreset* camera)
-{
-	//if(pShift->IsCalculationComplete())   //--- this checked in StereoRendererModified for optimization ---
-	{
-		//if(pShift->IsCurrentShiftValid())   //--- this checked in StereoRendererModified for optimization ---
-		{
-			if(pShift->IsShiftToHoldValid())
-			{
-				int pixelDelta = pShift->GetCurrentShift() - pShift->GetShiftToHold();
-				if(pixelDelta != 0)
-				{
-					//--- find time delta between subsequent UpdateZPS() calls ---
-					LARGE_INTEGER currentTime, freq;
-					QueryPerformanceFrequency(&freq);
-					QueryPerformanceCounter(&currentTime);
-					m_CallTimeDelta.QuadPart = currentTime.QuadPart - m_PreviousCallTime.QuadPart;
-					m_PreviousCallTime = currentTime;
-					float frameTimeDelta = min(1.f, 1.0f * m_CallTimeDelta.QuadPart / freq.QuadPart);
-
-					//--- convert time delta to shift speed ---
-					float speed = 2.f / (1.f + gInfo.ShiftSpeed);
-					float scale = (float)(pixelDelta * (1. - pow(0.1, double(frameTimeDelta / speed))));
-					if(camera->StereoBase >= 0.1 * STEP_STEREOBASE)
-					{
-						float delta = scale * STEP_ONE_DIV_ZPS * pShift->GetReverseImageSizeX() / camera->StereoBase;
-
-						//--- волшебная проверка на чудесное число ---
-						//--- сделана временно, для теста, в дальнейшем возможно будет убрана ---
-						if(gInfo.Max_ABS_rZPS == 0 || abs(camera->One_div_ZPS - delta) < gInfo.Max_ABS_rZPS) 
-							//--- такая проверка мешает в тестовых примерах, например ShadowVolume ---
-						{
-							camera->One_div_ZPS -= delta;
-							if(camera->One_div_ZPS > MAX_ONE_DIV_ZPS)
-								camera->One_div_ZPS = MAX_ONE_DIV_ZPS;      
-							else if(camera->One_div_ZPS < MIN_ONE_DIV_ZPS)
-								camera->One_div_ZPS = MIN_ONE_DIV_ZPS;
-						}
-					}
-				} 
-			}
-		}
-	}
-	return camera->One_div_ZPS;
-}
-
 DWORD WINAPI FindShiftThread(ShiftFinder* p)
 {
 	SetThreadName(-1, "Shift search thread");
-	while(1)
+	//--- one search per wake (FindShift, which has already cleared m_bThreadReady); Clear() wakes it to stop ---
+	while(WaitForSingleObject(p->m_hWakeEvent, INFINITE) == WAIT_OBJECT_0 && !p->m_bStopThread)
 	{
-		InterlockedExchange(&p->m_bThreadReady, FALSE);
 		if(p->m_bDeviceIsMultithreaded)
 		{
 			if(p->GetRTData())
@@ -74,11 +29,6 @@ DWORD WINAPI FindShiftThread(ShiftFinder* p)
 			p->findCorrelation();
 			InterlockedExchange(&p->m_bThreadReady, TRUE);
 		}
-
-		if(p->m_bStopThread) 
-			break;
-
-		SuspendThread(p->m_hThread);
 	}
 	return 0;
 }
@@ -86,6 +36,7 @@ DWORD WINAPI FindShiftThread(ShiftFinder* p)
 ShiftFinder::ShiftFinder()
 {
 	m_hThread = 0;
+	m_hWakeEvent = 0;
 	m_bThreadReady = TRUE;
 	m_bStopThread = FALSE;
 	m_bDeviceIsMultithreaded = FALSE;
@@ -131,10 +82,16 @@ void ShiftFinder::Clear()
 	if(m_hThread)
 	{
 		InterlockedExchange(&m_bStopThread, TRUE);
+		SetEvent(m_hWakeEvent);
 		if(WAIT_TIMEOUT == WaitForSingleObject(m_hThread, 100))
 			TerminateThread(m_hThread, 0);
 		CloseHandle(m_hThread);
 		m_hThread = 0;
+	}
+	if(m_hWakeEvent)
+	{
+		CloseHandle(m_hWakeEvent);
+		m_hWakeEvent = 0;
 	}
 
 	_aligned_free(m_Curve);
@@ -168,12 +125,24 @@ HRESULT ShiftFinder::Initialize(RECT* pLeftRect, RECT* pRightRect)
 {
 	m_bInitializationSuccessful = false;
 
-	m_hThread = (HANDLE)_beginthreadex( NULL, 0, (unsigned(__stdcall*)(void *))FindShiftThread, 
-		this, CREATE_SUSPENDED, NULL);
-	if (m_hThread == NULL) 
+	//--- the worker waits on m_hWakeEvent for the first FindShift; a retry after an unsuccessful call keeps it ---
+	if (m_hThread == NULL)
 	{
-		DEBUG_MESSAGE(_T("Autofocus thread creation failed.\n"));
-		return E_FAIL;
+		m_hWakeEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
+		if (m_hWakeEvent == NULL)
+		{
+			DEBUG_MESSAGE(_T("Autofocus wake event creation failed.\n"));
+			return E_FAIL;
+		}
+		m_hThread = (HANDLE)_beginthreadex( NULL, 0, (unsigned(__stdcall*)(void *))FindShiftThread,
+			this, 0, NULL);
+		if (m_hThread == NULL)
+		{
+			DEBUG_MESSAGE(_T("Autofocus thread creation failed.\n"));
+			CloseHandle(m_hWakeEvent);
+			m_hWakeEvent = 0;
+			return E_FAIL;
+		}
 	}
 
 	//--- convert to mono by 4 pixels at once ---
@@ -267,7 +236,10 @@ void ShiftFinder::FindShift(UINT currentFrame)
 #endif
 			if(m_bDeviceIsMultithreaded == false)
 				GetRTData();
-			ResumeThread(m_hThread);
+			//--- cleared here, before the worker can run: a caller polling IsCalculationComplete() after this ---
+			//--- returns sees this search's result, never the previous one ---
+			InterlockedExchange(&m_bThreadReady, FALSE);
+			SetEvent(m_hWakeEvent);
 		}
 	}
 }

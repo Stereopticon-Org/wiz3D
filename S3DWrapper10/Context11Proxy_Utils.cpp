@@ -137,10 +137,9 @@ void Context11Proxy::LogFrameStats(unsigned frame)
            m_twinBytesThisFrame / 1048576.0, m_twinWriteOnlyThisFrame, m_twinFailedThisFrame,
            m_twinCounterUnknownThisFrame, (unsigned)m_uavTwins.size(), byCS.empty() ? " none" : byCS.c_str());
     DDILog("  [frame %u] left-eye textures read by the right: %u binds\n", frame, m_leftSRVsThisFrame);
-    if (s_camP00 > 0.f || s_lightOnlyKept)
-        DDILog("  [frame %u] camera: scaled camera matrices shifted with the camera's p00 %.4f: %u (cache %.4f)"
-               " | light matrices left unshifted %u\n", frame, s_camP00, s_scaledByCamera, s_mat.projXScale,
-               s_lightOnlyKept);
+    DDILog("  [frame %u] stereo: right eye separation %.5f, convergence %.4f | camera p00 published %.4f, resolved %.4f"
+           " | light matrices left unshifted %u\n", frame, stereo::EyeSep(), stereo::Convergence(), s_camP00,
+           stereo::SceneP00(), s_lightOnlyKept);
     // ring = cached view-projections to test against; bestMiss = the closest miss over the pass bound (<= 1 passes).
     if (gInfo.DetectInverseMatrix)
         DDILog("  [frame %u] invDetect: ring=%u fresh=%u inserts=%u evictedHot=%u scans=%u hits=%u patched=%u"

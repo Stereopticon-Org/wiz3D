@@ -273,6 +273,8 @@ bool ThreeDVisionFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t
     if (preCount == 2u) pre[1] = pre[2];
     d->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                           0, 0, nullptr, 0, nullptr, preCount, pre);
+    // The laser sight into each eye before the copies.
+    LaserSightDrawEyes(d, sc, cb, left, gInfo.Input.StereoActive ? right : VK_NULL_HANDLE, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 1, 1);
 
     // Left eye -> [0..w), right eye -> [w..2w) of the SBS image.
     VkImageCopy copyL = {};

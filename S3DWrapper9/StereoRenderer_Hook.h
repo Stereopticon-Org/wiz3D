@@ -26,4 +26,9 @@ namespace NonWide
 	PROXYSTDMETHOD(TexSurface_UnlockRect)(IDirect3DSurface9* This);
 	PROXYSTDMETHOD(DepthSurface_UnlockRect)(IDirect3DSurface9* This);
 	PROXYSTDMETHOD(Texture_UnlockRect)(IDirect3DTexture9* This, UINT Level);
+
+	// A depth-stencil surface the wrapper created as a depth texture (CBaseStereoRenderer::CreateDepthSourceSurface)
+	// reports to the game the format it asked for.
+	extern HRESULT (__stdcall IDirect3DSurface9::*Original_DepthTexSurface_GetDesc)(D3DSURFACE_DESC *pDesc);
+	PROXYSTDMETHOD(DepthTexSurface_GetDesc)(IDirect3DSurface9* This, D3DSURFACE_DESC *pDesc);
 }

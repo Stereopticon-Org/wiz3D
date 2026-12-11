@@ -72,6 +72,7 @@ class Buffer11Proxy;
 class Texture2D11Proxy;
 class RightRecorder11;
 class GpuTimer11;
+class SceneDepth11;
 struct EyeShiftMatrix;
 struct ShaderAnalysis11Result;
 
@@ -307,8 +308,9 @@ public:
     bool IsPresentHookActive() const { return m_presentHookActive; }
 
     // Once per Present: ages the matrix detector and the shared-UAV twins, ends the features' frame and, with
-    // CollectDebugInformation, logs this frame's counts every 60th frame that drew anything.
-    void EndFrame();
+    // CollectDebugInformation, logs this frame's counts every 60th frame that drew anything. presenter is the swap chain
+    // that presented: the scene depth's frame ends only at the presents of the chain driving it (SceneDepth11::Drive).
+    void EndFrame(const void* presenter);
     // CollectDebugInformation: the swap chain's part of the frame (output pass, real Present, frames the GPU is behind).
     void NoteFrameTiming(LONGLONG outputTicks, LONGLONG presentTicks, unsigned gpuBehind);
 
@@ -320,6 +322,11 @@ public:
     // CollectDebugInformation: the swap chain's output pass as a GPU span (GpuTimer11).
     UINT GpuOutputBegin();
     void GpuOutputEnd(UINT begin);
+
+    // The scene's depth for depth assist and the crosshair (SceneDepth11): the device's immediate context's, made on
+    // first use; null for any other context. SceneDepthIfMade: the same without making it.
+    SceneDepth11* SceneDepthSource();
+    SceneDepth11* SceneDepthIfMade() const { return m_sceneDepth; }
 
 private:
     // Stage 4b.4: private "Do" versions of state-setting methods that the
@@ -425,12 +432,14 @@ private:
         UINT first[kMaxCBs];
         UINT num[kMaxCBs];
         UINT size[kMaxCBs];
-        // The write sequence, offset, shader set and shift each eye's real buffer last received for this slot's block,
-        // so SyncBoundConstants writes a block once per change.
+        // The write sequence, offset, shader set, separation, convergence and scene camera p00 each eye's real buffer
+        // last received for this slot's block, so SyncBoundConstants writes a block once per change.
         unsigned syncSeq[2][kMaxCBs];
         UINT     syncOff[2][kMaxCBs];
         DWORD    syncCrc[kMaxCBs];
         float    syncShift[kMaxCBs];
+        float    syncConv[kMaxCBs];
+        float    syncP00[kMaxCBs];
         unsigned syncHash[kMaxCBs];   // the right version's block bytes (ring): rewritten only when they or the union change
         UINT high;
         bool anyStereo;
@@ -460,6 +469,7 @@ private:
     bool                    m_omBackBuffer = false;
     bool                    m_depthTestOn  = true;
     bool                    m_depthWriteOn = true;
+    bool                    m_depthAlways  = false;   // the depth test passes everything (with m_depthWriteOn: the draw overwrites depth)
     D3D11_PRIMITIVE_TOPOLOGY m_topology    = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
     UINT                     m_drawVertices = 0;   // the draw's vertex (index) count per instance, UINT_MAX = indirect
 
@@ -643,7 +653,7 @@ private:
     // the draw or dispatch, and a ring's ranges copied to the real left buffer.
     void SyncBoundConstants(bool right, bool plainOnly, bool fromDispatch);
     bool WriteRingRange(ID3D11Buffer* real, size_t off, const unsigned char* p, size_t n);
-    void MergeRightRing(Buffer11Proxy* b, size_t off, unsigned char* p, size_t n, float eyeShift);
+    void MergeRightRing(Buffer11Proxy* b, size_t off, unsigned char* p, size_t n, float eyeShift, float conv, float p00);
     bool ClassifyDeclaredMatrix(const ShaderAnalysis11Result* info, UINT slot, DWORD reg, const float* f, EyeShiftMatrix& out);
     bool BareProjectionKept(StageIdx st, const ShaderAnalysis11Result* info, UINT slot, const float* f,
                             const EyeShiftMatrix& em);
@@ -739,6 +749,12 @@ private:
     std::map<ID3D11DepthStencilView*, ClipSpaceDepth> m_clipSpaceDepth;
     bool ClipSpaceDepthViews(ClipSpaceDepth& out);
     bool SceneZRowFromBoundVS(float& m22, float& m23);
+    // The scene's depth (SceneDepth11), its gate for the coming frame, the left draw's part in it, and the z row of the
+    // camera the left draw's vertex shader projects with (any eye separation, 0 included).
+    SceneDepth11* m_sceneDepth = nullptr;
+    int  SceneDepthGate();
+    void NoteSceneDepthDraw();
+    bool LeftDrawZRow(float& m22, float& m23);
 
     // The bound vertex shader (a lookup key, not AddRef'd) and its constant buffers (referenced; the draw path queries
     // them): Unmap shifts only the registers that shader reads as projection matrices in the buffer being written.
@@ -770,15 +786,15 @@ private:
     // for a shader with a modified sibling, we temporarily swap in the
     // modified VS and bind our per-eye-info CB to the register the modified
     // shader expects to read eye data from, then restore the game's VS so
-    // subsequent closures see consistent state. The eye-info CB is a 16-
-    // byte D3D11_USAGE_DYNAMIC buffer created lazily on first use; its
-    // contents mirror the DX10 DDI legacy ConstantBufferWrapper method 2
-    // layout: [sep, -(1/ZPS + convShift)^2, 0, StereoZNear].
+    // subsequent closures see consistent state. The eye-info CB is a 32-
+    // byte D3D11_USAGE_DYNAMIC buffer created lazily on first use, holding
+    // the constants for x += e * (w - c) in the layout the modification
+    // method reads (UpdateEyeInfoCB).
     ID3D11Buffer* m_eyeInfoCB = nullptr;
     bool          BeginRightEyeShaderSwap(ID3D11VertexShader* vsAtDraw,
                                           ID3D11VertexShader*& outOrig, UINT& outSlot);
     void          EndRightEyeShaderSwap(ID3D11VertexShader* orig);
-    void          UpdateEyeInfoCB(const wiz3d::ModifiedVS11& mod);
+    bool          UpdateEyeInfoCB(const wiz3d::ModifiedVS11& mod);
 
     // The game's per-game behaviour (ProfileFeature.h), built from its profile on first use.
     ProfileFeatures m_features;
@@ -834,9 +850,12 @@ public:
     void                      BindLeftGeometryConstants();
     // Writes a whole CB's right sibling (a feature's rewrite of the game's last bytes); counts as a right write.
     bool                      WriteRightConstants(Buffer11Proxy* b, const unsigned char* data, size_t size, int variant = 0);
-    // Over every feature: the eye shift's sign, the scene camera's p00 (0 = unknown), a light's-view pass.
+    // Over every feature: the eye shift's sign, a light's-view pass.
     float                     EyeShiftSign() const;
-    float                     CameraP00() const;
+    // The bound draw's right-eye clip separation (stereo::EyeSep with EyeShiftSign; shaderMultiplier: times the bound
+    // vertex shader's profile Multiplier) and convergence (its profile ConvergenceShift; compute: the frame's).
+    float                     DrawEyeSep(bool shaderMultiplier) const;
+    float                     DrawConvergence(bool compute) const;
     bool                      LightViewPass() const;
     bool                      VertexCameraMatrices() const;
     bool                      RingKeepsShifts() const;
@@ -894,6 +913,8 @@ public:
     bool                      BindPixelTwin(int tag, const ShaderPatchPlan& plan, const float* consts, UINT count)
     { return BindTwin(ST_PS, m_boundInfo[1], tag, plan, consts, count); }
     unsigned                  FlippedWritesThisFrame() const { return m_flippedWritesThisFrame; }
+    // HudSceneDepth: a copy of the scene depth made this frame (SceneDepth11::CopyOf on Real()), null when none can be.
+    ID3D11ShaderResourceView* SceneDepthCopy(ID3D11Texture2D* scene);
 private:
 
     // Stage 4b.1: per-frame command record. Stage 4b.8 + 4d flush + replay

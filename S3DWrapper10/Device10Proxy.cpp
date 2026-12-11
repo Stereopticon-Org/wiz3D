@@ -14,6 +14,7 @@
 #include "proxy_factory.h"     // IID_wiz3D_Device10Proxy + TryUnwrap_10 helpers
 #include "AdapterFunctions.h"  // DDILog
 #include "ShaderHunter.h"      // cycle 3: NoteDraw / ShouldSkipDraw per-draw hunt integration
+#include "StereoState.h"       // stereo::BeginFrame
 #include "../S3DAPI/GlobalData.h"       // g_ProfileData
 #include "../S3DAPI/ShaderProfileData.h"  // ShaderProfileData
 #include <cmath>
@@ -122,6 +123,8 @@ void Device10Proxy::ClearFrameCommands()
 
 void Device10Proxy::ReplayFrameCommands(Eye eye)
 {
+    // The frame's stereo state: every right-eye command replays here, so one snapshot serves the whole right eye.
+    if (eye == Eye::Right) stereo::BeginFrame();
     Eye saved = m_activeEye;
     m_activeEye = eye;
     for (auto& fn : m_frameCommands) fn();

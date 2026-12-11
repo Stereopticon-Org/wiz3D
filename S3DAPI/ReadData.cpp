@@ -14,6 +14,7 @@
 #include "VulkanImplicitLayer.h"        // EnsureVulkanImplicitLayerRegistered
 #include <Shlobj.h>
 #include <Shlwapi.h>
+#include <float.h>
 #include "ShaderProfileData.h"
 #include "UniversalMono.h"              // ApplyUniversalMonoDefaults()
 #include "../../CommonUtils/StringUtils.h"
@@ -725,6 +726,156 @@ void ReadProfilesRouterType()
 	}
 }
 
+// The legacy <SeparationScale> strength trim: read and ignored (a separation's sign follows the convergence's).
+static float s_legacySeparationScale = 1.f;
+
+// One <Preset> as one profile layer gave it. The layers' presets are applied in reading order once every layer is read
+// (ApplyPresetLayers), so converting a legacy preset sees the game's final VertexShaderModificationMethod wherever that
+// was set.
+struct PresetLayer
+{
+	int		Index;
+	bool	HasConvergence, HasDepthAssist;
+	float	Convergence;
+	int		DepthAssist;
+	// The legacy elements, used only when the preset has no <Convergence>.
+	bool	HasStereoBase, HasOneDivZps, HasAutoFocus;
+	float	StereoBase, OneDivZps;
+	bool	AutoFocus;
+	bool	IsLegacy() const { return !HasConvergence && (HasStereoBase || HasOneDivZps || HasAutoFocus); }
+};
+static std::vector<PresetLayer> s_presetLayers;
+
+// <DepthAssist Value="AutoConvergence|AutoFocus|Off"/>, any case, or the DepthAssistMode number.
+static bool ParseDepthAssist(const char* value, int& mode)
+{
+	if (!value)
+		return false;
+	if (_stricmp(value, "Off") == 0 || strcmp(value, "0") == 0)
+		mode = DEPTH_ASSIST_OFF;
+	else if (_stricmp(value, "AutoConvergence") == 0 || strcmp(value, "1") == 0)
+		mode = DEPTH_ASSIST_AUTOCONVERGENCE;
+	else if (_stricmp(value, "AutoFocus") == 0 || strcmp(value, "2") == 0)
+		mode = DEPTH_ASSIST_AUTOFOCUS;
+	else
+		return false;
+	return true;
+}
+
+static const char* DepthAssistName(int mode)
+{
+	switch (mode)
+	{
+	case DEPTH_ASSIST_OFF:			return "Off";
+	case DEPTH_ASSIST_AUTOFOCUS:	return "AutoFocus";
+	default:						return "AutoConvergence";
+	}
+}
+
+static bool QueryFiniteFloat(TiXmlElement* elem, float& value)
+{
+	float v;
+	if (!elem || elem->QueryFloatAttribute("Value", &v) != TIXML_SUCCESS || !_finite(v))
+		return false;
+	value = v;
+	return true;
+}
+
+static PresetLayer ReadPresetLayer(TiXmlElement* item, int index)
+{
+	PresetLayer l = {};
+	l.Index = index;
+	TiXmlElement* pitem = item->FirstChildElement("Convergence");
+	// A zero-parallax plane at 0 does not exist: such a <Convergence> is ignored.
+	l.HasConvergence = QueryFiniteFloat(pitem, l.Convergence) && l.Convergence != 0.f;
+	pitem = item->FirstChildElement("DepthAssist");
+	if (pitem)
+	{
+		l.HasDepthAssist = ParseDepthAssist(pitem->Attribute("Value"), l.DepthAssist);
+		if (!l.HasDepthAssist)
+		{
+			DEBUG_MESSAGE(_T("Preset %d: unknown DepthAssist value ignored\n"), index);
+		}
+	}
+	pitem = item->FirstChildElement("StereoBase");
+	l.HasStereoBase = QueryFiniteFloat(pitem, l.StereoBase);
+	pitem = item->FirstChildElement("One_div_ZPS");
+	l.HasOneDivZps = QueryFiniteFloat(pitem, l.OneDivZps);
+	pitem = item->FirstChildElement("AutoFocusEnable");
+	l.HasAutoFocus = pitem && QueryBoolAsInt(pitem, "Value", &l.AutoFocus) == TIXML_SUCCESS;
+	s_presetLayers.push_back(l);
+	return l;
+}
+
+// Each layer changes only the fields its preset names; the others keep what the lower layers gave that preset index.
+//
+// A legacy preset (StereoBase / One_div_ZPS / AutoFocusEnable and no <Convergence>) is converted statically: the
+// convergence is 1 / One_div_ZPS (One_div_ZPS squared under VertexShaderModificationMethod 2, whose injected code
+// squared it; wiz3d::stereo::ConvergenceFromLegacy), and AutoFocusEnable picks AutoFocus or AutoConvergence. A
+// <DepthAssist> in the same preset still wins. A legacy preset whose One_div_ZPS is 0 has no convergence and is
+// skipped. Its StereoBase counts only towards the game's separation (ReadInputData).
+//
+// Then presets 1 and 2 take their load-time defaults from preset 0, field by field, wherever no layer named the field:
+// half and double its convergence (DerivedPresetConvergence), and its DepthAssist.
+static void ApplyPresetLayers()
+{
+	static bool zeroLogged = false;
+	const bool squared = gInfo.VertexShaderModificationMethod == 2;
+	bool convergenceSet[3] = {}, depthAssistSet[3] = {};
+	for (size_t i = 0; i < s_presetLayers.size(); ++i)
+	{
+		const PresetLayer& l = s_presetLayers[i];
+		CameraPreset& p = gInfo.Input.Preset[l.Index];
+		if (l.IsLegacy())
+		{
+			bool skipped = false;
+			if (l.HasOneDivZps)
+			{
+				float convergence;
+				if (wiz3d::stereo::ConvergenceFromLegacy(l.OneDivZps, squared, convergence))
+				{
+					p.Convergence = convergence;
+					convergenceSet[l.Index] = true;
+				}
+				else
+				{
+					skipped = true;
+					if (!zeroLogged)
+					{
+						zeroLogged = true;
+						DEBUG_MESSAGE(_T("Preset %d: legacy One_div_ZPS is 0, which has no convergence; the preset is skipped\n"),
+							l.Index);
+					}
+				}
+			}
+			if (l.HasAutoFocus && !skipped)
+			{
+				p.DepthAssist = l.AutoFocus ? DEPTH_ASSIST_AUTOFOCUS : DEPTH_ASSIST_AUTOCONVERGENCE;
+				depthAssistSet[l.Index] = true;
+			}
+		}
+		if (l.HasConvergence)
+		{
+			p.Convergence = l.Convergence;
+			convergenceSet[l.Index] = true;
+		}
+		if (l.HasDepthAssist)
+		{
+			p.DepthAssist = l.DepthAssist;
+			depthAssistSet[l.Index] = true;
+		}
+	}
+	s_presetLayers.clear();
+	const CameraPreset& base = gInfo.Input.Preset[0];
+	for (int i = 1; i < 3; ++i)
+	{
+		if (!convergenceSet[i])
+			gInfo.Input.Preset[i].Convergence = wiz3d::stereo::DerivedPresetConvergence(base.Convergence, i);
+		if (!depthAssistSet[i])
+			gInfo.Input.Preset[i].DepthAssist = base.DepthAssist;
+	}
+}
+
 void ReadInputData(TiXmlNode* node)
 {
 	//--- read input parameters ---
@@ -744,14 +895,33 @@ void ReadInputData(TiXmlNode* node)
 	pitem = item->FirstChildElement("StereoActive");
 	if (pitem)
 		QueryBoolAsInt(pitem, "Value", &gInfo.Input.StereoActive);
-	// 0.4.3: top-level ConvergenceShift (Alt+Num +/-). Pairs with the
-	// WriteInputData serialization below; absent in older UserProfile.xml
-	// files, so we read only on presence and leave the default (0.0f) in
-	// place otherwise.
-	pitem = item->FirstChildElement("ConvergenceShift");
-	if (pitem)
-		pitem->QueryFloatAttribute("Value", &gInfo.Input.ConvergenceShift);
+	// One per game (Num +/-), default in Config.xml's DefaultProfile. A magnitude: a negative value is read as its
+	// magnitude (DataInput::Separation). Applied after this layer's presets, below.
+	float separation;
+	const bool hasSeparation = QueryFiniteFloat(item->FirstChildElement("Separation"), separation);
+	// One per game (Alt+Num +/-), default in Config.xml's DefaultProfile.
+	float budget;
+	if (QueryFiniteFloat(item->FirstChildElement("AutoConvergenceBudget"), budget))
+	{
+		if (budget < MIN_AUTOCONVERGENCE_BUDGET) budget = MIN_AUTOCONVERGENCE_BUDGET;
+		if (budget > MAX_AUTOCONVERGENCE_BUDGET) budget = MAX_AUTOCONVERGENCE_BUDGET;
+		gInfo.Input.AutoConvergenceBudget = budget;
+	}
+	// The legacy global convergence offset has no meaning for the clip-space pair: it is dropped (WriteInputData
+	// removes it from UserProfile.xml).
+	float convergenceShift = 0.f;
+	if (QueryFiniteFloat(item->FirstChildElement("ConvergenceShift"), convergenceShift) && convergenceShift != 0.f)
+	{
+		static bool logged = false;
+		if (!logged)
+		{
+			logged = true;
+			DEBUG_MESSAGE(_T("Legacy ConvergenceShift %f ignored: convergence is the preset's Convergence now\n"),
+				convergenceShift);
+		}
+	}
 	const bool userProfile = (node == g_nodeUserProfile);
+	int legacyPresets = 0, legacyZeroBase = 0;
 	node = node->FirstChild("Presets");
 	if (node)
 	{
@@ -765,31 +935,29 @@ void ReadInputData(TiXmlNode* node)
 		}
 		for( item = node->FirstChildElement("Preset"); item; item = item->NextSiblingElement("Preset") )
 		{
-			int i;
+			int i = -1;
 			item->QueryIntAttribute("Index", &i);
 			if (i >= 0 && i < 3)
 			{
-				pitem = item->FirstChildElement("One_div_ZPS");
-				if (pitem)
+				const PresetLayer l = ReadPresetLayer(item, i);
+				if (l.IsLegacy())
 				{
-					pitem->QueryFloatAttribute("Value", &gInfo.Input.Preset[i].One_div_ZPS);
-					gInfo.Input.Preset[i].One_div_ZPS_Saved = gInfo.Input.Preset[i].One_div_ZPS;
+					++legacyPresets;
+					if (l.HasStereoBase && l.StereoBase == 0.f)
+						++legacyZeroBase;
 				}
-
-				pitem = item->FirstChildElement("StereoBase");
-				if (pitem)
-					pitem->QueryFloatAttribute("Value", &gInfo.Input.Preset[i].StereoBase);
-
-				pitem = item->FirstChildElement("AutoFocusEnable");
-				if (pitem)
-					QueryBoolAsInt(pitem, "Value", &gInfo.Input.Preset[i].AutoFocusEnable);
 			}
 		}
 	}
-	// 0.5.0 preset-reset snapshot: capture the just-loaded preset values so
-	// Ctrl+F5 can restore them later (see DataInput::ResetToLoadedValues +
-	// KeyboardHook.cpp RELOAD_BASE_PROFILE dispatch).
-	gInfo.Input.SnapshotLoadedValues();
+	// A legacy preset's separation is discarded, except that a layer whose legacy presets all had StereoBase 0 rendered
+	// no depth: the game's separation becomes 0. This layer's own <Separation> still wins.
+	if (legacyPresets && legacyPresets == legacyZeroBase)
+		gInfo.Input.Separation = 0.f;
+	if (hasSeparation)
+	{
+		separation = fabsf(separation);
+		gInfo.Input.Separation = separation > MAX_SEPARATION ? MAX_SEPARATION : separation;
+	}
 }
 
 TiXmlNode* GetNode(const char *appFileNameUTF8, TiXmlNode* &profileNode)
@@ -828,6 +996,19 @@ TiXmlElement* FindOrCreateElement(TiXmlNode* pNode, const char* value)
 	return pitem;
 }
 
+// Value="..." with the shortest text that reads back as the same float.
+static void SetFloatValue(TiXmlElement* elem, float value)
+{
+	char text[32];
+	for (int digits = 6; digits <= 9; ++digits)
+	{
+		_snprintf_s(text, _TRUNCATE, "%.*g", digits, value);
+		if ((float)atof(text) == value)
+			break;
+	}
+	elem->SetAttribute("Value", text);
+}
+
 void WriteInputData(DataInput* overrideInput)
 {
 	TiXmlNode* node = 0;
@@ -843,13 +1024,13 @@ void WriteInputData(DataInput* overrideInput)
 	pitem->SetAttribute("Value", overrideInput->LaserSightEnable);
 	pitem = FindOrCreateElement(node, "StereoActive");
 	pitem->SetAttribute("Value", overrideInput->StereoActive);
-	// 0.4.3: ConvergenceShift is a top-level comfort knob (Alt+Num +/-,
-	// additive to the preset's One_div_ZPS at render time). Serialized here
-	// so Ctrl+F5 reload doesn't wipe it -- see DataInput::IsChanged, which
-	// was also widened to trigger the deferred write on ConvergenceShift
-	// changes.
-	pitem = FindOrCreateElement(node, "ConvergenceShift");
-	pitem->SetDoubleAttribute("Value", overrideInput->ConvergenceShift);
+	SetFloatValue(FindOrCreateElement(node, "Separation"), overrideInput->Separation);
+	SetFloatValue(FindOrCreateElement(node, "AutoConvergenceBudget"), overrideInput->AutoConvergenceBudget);
+	// The legacy global convergence offset, which the reader ignores.
+	while (TiXmlElement* legacy = node->FirstChildElement("ConvergenceShift"))
+		node->RemoveChild(legacy);
+	// Only the clip-space elements are written, all three presets in full: a preset read in the legacy form is saved
+	// converted, and one derived from preset 0 is saved as it is now.
 	TiXmlNode* node2 = node->FirstChild("Presets");
 	if (!node2)
 		node2 = node->InsertEndChild(TiXmlElement("Presets"));
@@ -860,12 +1041,9 @@ void WriteInputData(DataInput* overrideInput)
 	{
 		TiXmlElement* item = node2->InsertEndChild(TiXmlElement("Preset"))->ToElement();
 		item->SetAttribute("Index", i);
-		pitem = item->InsertEndChild(TiXmlElement("One_div_ZPS"))->ToElement();
-		pitem->SetDoubleAttribute("Value", overrideInput->Preset[i].One_div_ZPS);
-		pitem = item->InsertEndChild(TiXmlElement("StereoBase"))->ToElement();
-		pitem->SetDoubleAttribute("Value", overrideInput->Preset[i].StereoBase);
-		pitem = item->InsertEndChild(TiXmlElement("AutoFocusEnable"))->ToElement();
-		pitem->SetAttribute("Value", overrideInput->Preset[i].AutoFocusEnable);
+		SetFloatValue(item->InsertEndChild(TiXmlElement("Convergence"))->ToElement(), overrideInput->Preset[i].Convergence);
+		pitem = item->InsertEndChild(TiXmlElement("DepthAssist"))->ToElement();
+		pitem->SetAttribute("Value", DepthAssistName(overrideInput->Preset[i].DepthAssist));
 	}
 	g_docUserProfiles->SaveFile();
 }
@@ -1084,7 +1262,7 @@ static void ReadFeatureEntry( TiXmlElement* itemElement )
 	// Read elsewhere: the profile match, ReadProfilePart1Data, ReadInputData, the engine include, the config's GlobalSettings.
 	static const char* const kReadElsewhere[] = { "File", "Engine", "Presets", "RouterType", "EnableStereo", "DisableD3D10Driver",
 		"AlternativeSetFullscreenStateOrder", "RenewHookMode", "DontLockMouse", "ShowWizardAtStartup", "SwapEyes",
-		"LaserSightEnable", "StereoActive", "EnableAutoImplicitLayer" };
+		"LaserSightEnable", "StereoActive", "EnableAutoImplicitLayer", "Separation", "AutoConvergenceBudget" };
 	for (int i = 0; i < _countof(kReadElsewhere); i++)
 		if ( strcmp( itemElement->Value(), kReadElsewhere[i] ) == 0 )
 			return;
@@ -1180,13 +1358,14 @@ void ReadProfilePart2Data(TiXmlNode* node)
 		DECLARE_BVALUE(DetectInverseMatrix),
 		DECLARE_BVALUE(PatchConstantsAtDraw),
 		DECLARE_BVALUE(DisableAutoUpscale),
-		DECLARE_FVALUE(SeparationScale),
+		{ "SeparationScale", (void *)&s_legacySeparationScale, vtFloat },	// legacy, read and ignored
 		DECLARE_FVALUE(ScaleSeparationForSmallViewPorts),
 		DECLARE_IVALUE(SearchFrameSizeX),
 		DECLARE_IVALUE(SearchFrameSizeY),
 		DECLARE_FVALUE(ShiftSpeed),
-		DECLARE_FVALUE(Max_ABS_rZPS),
+		DECLARE_FVALUE(Max_ABS_rZPS),	// legacy, read and no longer used (GlobalInfo::Max_ABS_rZPS)
 		DECLARE_FVALUE(FrameYCoordinate),
+		DECLARE_BVALUE(DepthAssistDepthBuffer),
 		DECLARE_IVALUE(LaserSightIconIndex),
 		DECLARE_SVALUE(CustomLaserSightIconPath),
 		DECLARE_FVALUE(LaserSightXCoordinate),
@@ -1499,8 +1678,13 @@ void ReadProfiles()
 
 void ReadCurrentProfile( DWORD Vendor )
 {
+	s_presetLayers.clear();
 	ReadConfig(Vendor);
 	ReadProfiles();
+	ApplyPresetLayers();
+	// What Ctrl+F5 restores. A depth-assist result published before the reload is kept: the snapshot holds it to the
+	// reloaded presets (AssistConvergence), and the backend's loop carries on from it.
+	gInfo.Input.SnapshotLoadedValues();
 
 	// 0.5.1: every wrapper (DX7/8/9/10/11, HD3D, OGL, NDM, VK) funnels
 	// through ReadCurrentProfile, so this is the one spot where the

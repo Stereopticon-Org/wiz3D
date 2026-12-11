@@ -242,6 +242,7 @@
     </ClCompile>
     <ClCompile Include="StereoAPI.cpp" />
     <ClCompile Include="StereoAPIInternal.cpp" />
+    <ClCompile Include="StereoFrame.cpp" />
     <ClCompile Include="Utils.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -278,6 +279,7 @@
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="StereoAPI.h" />
     <ClInclude Include="StereoAPIInternal.h" />
+    <ClInclude Include="StereoFrame.h" />
     <ClInclude Include="Utils.h" />
   </ItemGroup>
   <ItemGroup>

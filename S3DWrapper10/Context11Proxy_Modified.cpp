@@ -1304,7 +1304,7 @@ static void AddProfileMatrixTargets(const ShaderProfileDataMap& map, DWORD crc,
     }
 }
 
-static void ApplyEyeShiftToCB(unsigned char* data, size_t byteCount, float eyeShift)
+static void ApplyEyeShiftToCB(unsigned char* data, size_t byteCount, float eyeShift, float conv)
 {
     if (eyeShift == 0.f) return;
     constexpr size_t kMat4Bytes = 16 * sizeof(float);
@@ -1320,10 +1320,8 @@ static void ApplyEyeShiftToCB(unsigned char* data, size_t byteCount, float eyeSh
         if (f[15] != 0.f) continue;
         if (f[0]  == 0.f) continue;
         if (f[5]  == 0.f) continue;
-        // Hit — shift m[2][0]. Scaled by xScale so the shift magnitude
-        // is proportional to the projected coord range (otherwise high-
-        // FOV games get too much shift, narrow-FOV games too little).
-        f[8] += eyeShift * f[0];
+        // Hit: the forward shift, whatever the projection's own x scale (its field of view).
+        stereo::ShiftMatrix(f, false, eyeShift, conv);
     }
 }
 
@@ -1571,16 +1569,15 @@ void STDMETHODCALLTYPE Context11Proxy::Unmap(ID3D11Resource* pResource, UINT Sub
                         memcpy(mapped.pData, bytes.data(), bytes.size());
                         // Written while an x-flipped target is bound (a profile feature says so): the shift flips.
                         const float sign = EyeShiftSign();
-                        float eyeShift = wiz3D_GetEffectiveEyeShift()
-                                       * ProfileShaderMultiplier(m_parent, m_boundVS) * sign;
-                        const float conv = ResolveShaderConvergence(m_parent, m_boundVS);
+                        const float eyeShift = DrawEyeSep(true);
+                        const float conv = DrawConvergence(false);
                         if (sign < 0.f && !targets.empty()) ++m_flippedWritesThisFrame;
                         const unsigned before = m_cbMatShiftedThisFrame, invBefore = m_invPatchedThisFrame;
                         if (!targets.empty())
                         {
                             ApplyTargetedEyeShiftToCB(
                                 static_cast<unsigned char*>(mapped.pData),
-                                bytes.size(), eyeShift, conv, targets, true,
+                                bytes.size(), eyeShift, conv, targets,
                                 &m_cbMatShiftedThisFrame, &m_cbMatRejectedThisFrame,
                                 &m_invPatchedThisFrame, pResource);
                             if (m_cbMatShiftedThisFrame != before) bp->MarkShifted(s_frameId);
@@ -1596,14 +1593,15 @@ void STDMETHODCALLTYPE Context11Proxy::Unmap(ID3D11Resource* pResource, UINT Sub
                 break;
             }
 
-            // Multiplier resolved now: the shader bound at write time is the
-            // one the profile entry describes, not whatever replays later. The
-            // convergence shift is captured here too, since the replay happens
-            // after the VS binding may have changed.
-            const float profMult = ProfileShaderMultiplier(m_parent, m_boundVS);
-            const float profConv = ResolveShaderConvergence(m_parent, m_boundVS);
+            // Multiplier, mirrored-target sign and convergence shift resolved
+            // now: the shader and targets bound at write time are the ones the
+            // profile entry describes, not whatever replays later. The frame's
+            // separation and convergence are read at the replay, from the same
+            // snapshot the frame's other right-eye work reads.
+            const float profMult = ProfileShaderMultiplier(m_parent, m_boundVS) * EyeShiftSign();
+            const float profShift = ProfileShaderConvergenceShift(m_parent, m_boundVS);
             m_frameCommands.emplace_back(
-                [this, resRef, subres, bytes, mapType, targets, profMult, profConv]()
+                [this, resRef, subres, bytes, mapType, targets, profMult, profShift]()
                 {
                     if (m_activeEye != Eye::Right) return;
                     auto* gameRes = static_cast<ID3D11Resource*>(resRef.p);
@@ -1612,19 +1610,20 @@ void STDMETHODCALLTYPE Context11Proxy::Unmap(ID3D11Resource* pResource, UINT Sub
                     if (FAILED(m_real->Map(real, subres, mapType, 0, &mapped))
                         || !mapped.pData) return;
                     memcpy(mapped.pData, bytes.data(), bytes.size());
-                    float eyeShift = wiz3D_GetEffectiveEyeShift() * profMult;
+                    const float eyeShift = stereo::EyeSep() * profMult;
+                    const float conv = stereo::ShaderConvergence(stereo::Convergence(), profShift);
                     if (!targets.empty())
                     {
                         ApplyTargetedEyeShiftToCB(
                             static_cast<unsigned char*>(mapped.pData),
-                            bytes.size(), eyeShift, profConv, targets, false,
+                            bytes.size(), eyeShift, conv, targets,
                             &m_cbMatShiftedThisFrame, &m_cbMatRejectedThisFrame,
                             &m_invPatchedThisFrame, gameRes);
                     }
                     else
                     {
                         ApplyEyeShiftToCB(static_cast<unsigned char*>(mapped.pData),
-                                          bytes.size(), eyeShift);
+                                          bytes.size(), eyeShift, conv);
                     }
                     m_real->Unmap(real, subres);
                 });
@@ -1751,12 +1750,11 @@ void Context11Proxy::DoUpdateSubresource(
                 {
                     const unsigned before = m_cbMatShiftedThisFrame;
                     const float sign = EyeShiftSign();
-                    float eyeShift = wiz3D_GetEffectiveEyeShift()
-                                   * ProfileShaderMultiplier(m_parent, m_boundVS) * sign;
-                    const float conv = ResolveShaderConvergence(m_parent, m_boundVS);
+                    const float eyeShift = DrawEyeSep(true);
+                    const float conv = DrawConvergence(false);
                     if (sign < 0.f) ++m_flippedWritesThisFrame;
                     ApplyTargetedEyeShiftToCB(tmp.data(), bd.ByteWidth, eyeShift, conv,
-                                              targets, true, &m_cbMatShiftedThisFrame,
+                                              targets, &m_cbMatShiftedThisFrame,
                                               &m_cbMatRejectedThisFrame,
                                               &m_invPatchedThisFrame, pDstResource);
                     if (m_cbMatShiftedThisFrame != before) bp->MarkShifted(s_frameId);
@@ -1978,6 +1976,9 @@ void Context11Proxy::DoClearDepthStencilView(
         ID3D11DepthStencilView* right = dsv->GetRealRight();
         real = (pickRight && right) ? right : dsv->GetReal();
     }
+    // A clear of the scene's depth may end the scene (SceneDepth11::BeforeClear).
+    if (!pickRight && m_sceneDepth && m_sceneDepth->Wanted() && m_parent)
+        m_sceneDepth->BeforeClear(m_real, real, ClearFlags, Depth, m_parent->GetPresentWidth(), m_parent->GetPresentHeight());
     m_real->ClearDepthStencilView(real, ClearFlags, Depth, Stencil);
     // No replay pass to clear the sibling later, so do it now.
     if (gInfo.DuplicateDraws && dsv && dsv->GetRealRight() && !pickRight)
@@ -2141,12 +2142,14 @@ void STDMETHODCALLTYPE Context11Proxy::OMSetDepthStencilState(
     MIRROR(OMSetDepthStencilState(pDepthStencilState, StencilRef));
     // The default state (null) tests and writes depth.
     m_depthTestOn = m_depthWriteOn = true;
+    m_depthAlways = false;
     if (pDepthStencilState)
     {
         D3D11_DEPTH_STENCIL_DESC dd = {};
         pDepthStencilState->GetDesc(&dd);
         m_depthTestOn  = dd.DepthEnable != FALSE;
         m_depthWriteOn = dd.DepthEnable != FALSE && dd.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO;
+        m_depthAlways  = dd.DepthEnable != FALSE && dd.DepthFunc == D3D11_COMPARISON_ALWAYS;
     }
     if (!m_presentHookActive) return;
     ComRefHolder stateRef(pDepthStencilState);

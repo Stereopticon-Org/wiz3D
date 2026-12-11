@@ -105,12 +105,14 @@ public:
     virtual bool  KeepBareProjections() const { return false; }   // pixel and compute shaders' view-to-clip stays the game's
     virtual bool  WholeBufferRanges() const { return false; }     // a whole-buffer rebind's 11.1 count rounds up to 16
     virtual bool  ViewMatrices() const { return false; }     // pixel and compute shaders' camera views move with the eye
-    virtual float CameraP00() const { return 0.f; }          // the scene camera's p00, 0 = unknown
     // The camera of the block the bound shaders read, and the right camera's move from it. false = none bound.
     virtual bool  BoundCameraMove(Context11Proxy&, CameraMove&) const { return false; }
     // The bound pass needs the right camera's origin moved (it rebuilds position as camera position + ray * depth); its
     // edits go to a second right copy (Context11Proxy::MovedOrigin).
     virtual bool  MovedOriginPass(Context11Proxy&) const { return false; }
+    // The feature takes the frame's scene-depth copy itself (Context11Proxy::SceneDepthCopy) at a point of its own, which
+    // the core's own copy points then leave to it.
+    virtual bool  CopiesSceneDepth() const { return false; }
 };
 
 // A feature's setup lines (names found, targets learned), written only with CollectDebugInformation; its per-frame
@@ -187,23 +189,14 @@ bool PrivateBackBufferRefsOn();  // our holds on the back buffer left out of the
 bool RecycleRightCopiesOn();     // a freed texture's right copy serves the next texture created with its desc
 bool TypelessBackBufferOn();     // the stereo back-buffer stand-ins are typeless, so _SRGB views of a UNORM swap chain work
 bool ViewportMatricesOn();       // camera matrices with the viewport folded in are declared camera matrices, shifted in pixels
-// ViewportMatrices (FeatureViewportMatrices.cpp): the kind (1 world to pixel, 2 pixel to world, 0 neither), and the shift's
-// focal in pixels and w basis norm (false once the shape is lost).
+// ViewportMatrices (FeatureViewportMatrices.cpp): the kind (1 world to pixel, 2 pixel to world, 0 neither), and the
+// viewport's x scale (pixels per clip-space unit) and w basis norm (false once the shape is lost).
 int  ClassifyViewportMatrix(const float* f, float scene, bool rowsOnly, bool& transposed, DWORD crc, UINT slot, DWORD reg);
-bool ViewportFocal(const float* f, bool transposed, bool inverse, float scene, float& focal, float& wn);
+bool ViewportScale(const float* f, bool transposed, bool inverse, float scene, float& scale, float& wn);
 void CountViewportPatch(bool inverse, bool ok);
 float UiProjectionReferenceNear();   // UiProjectionParallax SceneNear, 0 = the frame's own scene camera
 
-// Stereo state the core owns, for features to read or feed.
-namespace stereo
-{
-float Convergence();               // zero-parallax distance in world units, 0 = convergence off
-float FallbackB(float eyeShift);   // the shear from the last shifted camera matrix, for when the camera's p00 is unknown
-void  PublishCameraP00(float p00); // the scene camera's p00, used for scaled matrices (0 = unknown)
-float SceneP00();                  // the frame's scene camera p00 (0 = unknown)
-float UiParallaxScale(float p00);  // under UiProjectionParallax SceneNear, the factor a camera of this p00 scales its
-                                   // eye shift by to take the gameplay camera's parallax; 1 otherwise
-bool  SceneZRow(float& m22, float& m23);   // its projection's z row (z_ndc = m22 + m23 / w); false = none this frame
-}
-
 } // namespace wiz3d
+
+// Stereo state the core owns, for features to read or feed.
+#include "StereoState.h"

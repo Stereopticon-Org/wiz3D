@@ -392,16 +392,16 @@ bool WeaveFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t idx, V
         Barrier(sib, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT),
     };
     d->CmdPipelineBarrier(cbA, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, fg ? 2 : 3, pre);
-    // 0.4.4: AutoFocus + LaserSight (via the shared ShiftFinder) also kick on
-    // the SR Weave rail. img + sib are in TRANSFER_SRC right now; Kick runs
-    // the correlator on the PREVIOUS frame's staging buffer (fence-safe --
-    // this image's previous use completed by sc.fences[idx] waited at stage
-    // A's start), then RecordCopy overwrites stagingBuf[idx] for next frame.
-    // SwapchainInfo pointer as the opaque key (see AutoFocusVK's StateMap).
-    const void* afKey = (const void*)&sc;
-    AutoFocusKick(afKey, idx);
-    AutoFocusRecordCopy(d, afKey, sc, cbA, img, sib, idx);
+    // The image correlator on the weave rail, img and sib in TRANSFER_SRC: the kick reads this image's staging slot
+    // (its copy landed before sc.fences[idx], waited at stage A's start), then the next copy is recorded.
+    if (!fg)
+    {
+        AutoFocusKick(d, sc, idx);
+        AutoFocusRecordCopy(d, sc, cbA, img, sib, idx);
+    }
     ScreenshotCopy(d, cbA, img, (!fg && gInfo.Input.StereoActive) ? sib : VK_NULL_HANDLE, sc.ci.imageFormat, (uint32_t)W, (uint32_t)H, fg);
+    // The laser sight into each eye before they are woven; frame generation's goes over the stretched halves below.
+    if (!fg) LaserSightDrawEyes(d, sc, cbA, img, gInfo.Input.StereoActive ? sib : VK_NULL_HANDLE, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 1, 1);
     VkImageBlit blit = {};
     blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
     blit.dstSubresource = blit.srcSubresource;
@@ -426,6 +426,8 @@ bool WeaveFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t idx, V
         blit.dstOffsets[0] = { W + x0, y0, 0 };
         blit.dstOffsets[1] = { W + x0 + rw, y0 + rh, 1 };
         d->CmdBlitImage(cbA, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s.vkSbs, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_LINEAR);
+        // The laser sight over each eye at its full width, sharp, on real and generated frames alike.
+        LaserSightDrawPair(d, sc, cbA, s.vkSbs, VK_IMAGE_LAYOUT_GENERAL, r, false);
     }
     else
     {
@@ -433,9 +435,10 @@ bool WeaveFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t idx, V
         if (gInfo.Input.SwapEyes && gInfo.Input.StereoActive) { VkImage t = left; left = right; right = t; }
         // Same source rect for both eyes: drop the band the shift uncovered in the right eye, which is otherwise stale
         // sibling bytes. Its left edge, or its right edge under a negative convergence.
-        const int32_t crop = EdgeCropPx(d->lastSep, W, Vk().VKEdgeCrop);
-        blit.srcOffsets[0] = { d->lastSep < 0.f ? 0 : crop, 0, 0 };
-        blit.srcOffsets[1] = { d->lastSep < 0.f ? W - crop : W, H, 1 };
+        int32_t x0 = 0, x1 = W;
+        EdgeCropSpan(d->lastSep, W, Vk().VKEdgeCrop, &x0, &x1);
+        blit.srcOffsets[0] = { x0, 0, 0 };
+        blit.srcOffsets[1] = { x1, H, 1 };
         blit.dstOffsets[1] = { W, H, 1 };
         if (graphics)
         {
@@ -529,10 +532,6 @@ bool WeaveFrame(DeviceData* d, SwapchainInfo& sc, VkQueue queue, uint32_t idx, V
     copy.dstSubresource = copy.srcSubresource;
     copy.extent = { (uint32_t)W, (uint32_t)H, 1 };
     d->CmdCopyImage(cbB, s.vkOut, VK_IMAGE_LAYOUT_GENERAL, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-    // 0.4.4: LaserSight overlay on the SR-weaved image, same post-composite
-    // placement as the non-Weave main path. Compute dispatch; gated on
-    // gInfo.Input.LaserSightEnable.
-    LaserSightDraw(d, cbB, img, (uint32_t)W, (uint32_t)H, (uint32_t)gInfo.OutputMode, sc.ci.imageFormat);
     if (graphics) OsdDraw(d, cbB, img, sc.ci.imageFormat, (uint32_t)W, (uint32_t)H);
     VkImageMemoryBarrier post = Barrier(img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0);
     d->CmdPipelineBarrier(cbB, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &post);

@@ -6,9 +6,10 @@
 * %ALLUSERSPROFILE%\resources.zip asset (same iZ3D installer problem
 * that killed the legacy OSD).
 *
-* Synthesises the crosshair sprite in-code and draws two alpha-blended
-* quads per Present (one per eye half of the SBS composite) using
-* fixed-function pipeline with D3DFVF_XYZRHW textured quads.
+* Synthesises the crosshair sprite in-code and draws it as an alpha-blended
+* D3DFVF_XYZRHW quad through the fixed-function pipeline. The caller
+* (CBaseStereoRenderer::DrawLaserSight) places it in each eye's image before
+* composition, at the shift the world has at the aim depth.
 */
 #pragma once
 #define WIN32_LEAN_AND_MEAN
@@ -27,7 +28,8 @@ public:
     bool Init(IDirect3DDevice9* device);
     void ReleaseAll();
     void OnDeviceLost();   // drop DEFAULT-pool texture at game Reset()
-    void Render(IDirect3DDevice9* device, UINT bbW, UINT bbH);
+    // One sprite centred at (centreX, centreY), pixels of the bound render target, snapped to the nearest pixel.
+    void Render(IDirect3DDevice9* device, float centreX, float centreY);
 
 private:
     bool BuildCrosshairTexture(IDirect3DDevice9* dev);

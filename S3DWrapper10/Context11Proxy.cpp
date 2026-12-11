@@ -128,6 +128,8 @@ Context11Proxy::~Context11Proxy()
     for (auto& kv : m_twins) if (kv.second.shader) kv.second.shader->Release();
     if (m_twinCB) m_twinCB->Release();
     if (m_eyeInfoCB) { m_eyeInfoCB->Release(); m_eyeInfoCB = nullptr; }
+    delete m_sceneDepth;
+    m_sceneDepth = nullptr;
     ResetEyeTracking();
     if (m_recorder) { m_recorder->Release(); m_recorder = nullptr; }
     delete m_gpuTimer;
@@ -156,10 +158,11 @@ void Context11Proxy::ClearFrameCommands()
     m_frameCommands.clear();
 }
 
-// The scene camera's p00 a profile feature publishes (stereo::PublishCameraP00), 0 = unknown.
+// The scene camera's p00 a profile feature publishes (stereo::PublishCameraP00), 0 = unknown, and the frame it was
+// published in; stereo::SceneP00 and stereo::CameraTestP00 resolve it.
 float s_camP00 = 0.f;
-bool  s_uiProjectionParallax = false;   // the UiProjectionParallax feature is on (read by the static shift code)
-unsigned s_scaledByCamera = 0;   // scaled camera matrices shifted with s_camP00, this frame
+unsigned s_camP00Frame = 0;
+bool  s_uiProjectionParallax = false;   // the UiProjectionParallax feature is on (stereo::OtherViewFocal)
 unsigned s_lightOnlyKept = 0;    // light matrices (read only by shadow passes) left unshifted, this frame
 // Report only: the clean camera matrices of a frame by p00 (thousandths), so the frame report names the scene camera
 // and shows how often the last one cached is another (weapon, UI).
@@ -295,7 +298,7 @@ void Context11Proxy::BindLeftGeometryConstants()
             if (!b->IsRing()) { if (!b->RightIsShadow()) RestoreRightCB(b); continue; }
             size_t off = 0, n = 0;
             ringRange(s, slot, b, off, n);
-            if (RingKeepsShifts()) MergeRightRing(b, off, b->RingData() + off, n, 0.f);   // our last right write, as written
+            if (RingKeepsShifts()) MergeRightRing(b, off, b->RingData() + off, n, 0.f, 0.f, 0.f);   // our last right write, as written
             WriteRingRange(b->GetRealRight(), off, b->RingData() + off, n);
             // Every slot holding this buffer syncs it again at the next right-eye draw.
             for (int any = 0; any < ST_COUNT; ++any)
@@ -354,10 +357,14 @@ float Context11Proxy::EyeShiftSign() const
     return s;
 }
 
-float Context11Proxy::CameraP00() const
+float Context11Proxy::DrawEyeSep(bool shaderMultiplier) const
 {
-    for (const auto& f : m_features) if (f->CameraP00() > 0.f) return f->CameraP00();
-    return 0.f;
+    return stereo::EyeSep() * (shaderMultiplier ? ProfileShaderMultiplier(m_parent, m_boundVS) : 1.f) * EyeShiftSign();
+}
+
+float Context11Proxy::DrawConvergence(bool compute) const
+{
+    return compute ? stereo::Convergence() : ResolveShaderConvergence(m_parent, m_boundVS);
 }
 
 // -------------------------------------------------------------------------
@@ -367,48 +374,58 @@ float Context11Proxy::CameraP00() const
 // ShaderModifier11.h and Context11Proxy.h.
 // -------------------------------------------------------------------------
 
-// Lazy-create the 16-byte dynamic eye-info CB, then Map(DISCARD)/write/Unmap
-// the per-eye values the modified shader expects to read: method 2 layout
-// from ConstantBufferWrapper.cpp:395-414 -- [sep, convSq, 0, StereoZNear].
-// Right eye uses +sep; left eye never comes through here (modified VS is
-// only bound in the right-eye replay).
-void Context11Proxy::UpdateEyeInfoCB(const wiz3d::ModifiedVS11& mod)
+// Lazy-create the 32-byte dynamic eye-info CB (the cb[2] ShaderAnalysis::ModifyShader declares), then write what the
+// injected code needs for x += e * (w - c), e the right eye's separation times the shader's Multiplier (EyeShiftSign
+// flips it in a mirrored pass) and c its convergence (its ConvergenceShift). By gInfo.VertexShaderModificationMethod:
+//   0  dp4 x, pos, cb[0]                          cb[0] = {1, 0, -e*c/m23, e*(1 + c*m22/m23)}, the scene projection's
+//                                                 z row (z = m22*w + m23) standing for the constant 1
+//   1  x += w * cb[0].z + cb[0].w                 cb[0] = {0, 0, e, -e*c}
+//   2  x += (w - cb[0].y) * cb[0].x               cb[0] = {e, c, 0, ZNear}, cb[0].w the ZNear test's in this method
+// and cb[1].w = ZNear for the z-near test of methods 0 and 1 (the shift only where w > ZNear). false: no constants for
+// this frame (method 0 without a scene z row), the game's shader draws.
+bool Context11Proxy::UpdateEyeInfoCB(const wiz3d::ModifiedVS11& mod)
 {
-    if (!m_parent) return;
+    if (!m_parent) return false;
     ID3D11Device* dev = m_parent->GetReal();
-    if (!dev) return;
+    if (!dev) return false;
 
     if (!m_eyeInfoCB)
     {
         D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth      = 16;   // one float4 register
+        bd.ByteWidth      = 32;   // two float4 registers: the shift, the z-near test
         bd.Usage          = D3D11_USAGE_DYNAMIC;
         bd.BindFlags      = D3D11_BIND_CONSTANT_BUFFER;
         bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         if (FAILED(dev->CreateBuffer(&bd, nullptr, &m_eyeInfoCB)) || !m_eyeInfoCB)
-            return;
+            return false;
     }
 
-    const CameraPreset* preset = gInfo.Input.GetActivePreset();
-    const float oneDivZPS = preset ? preset->One_div_ZPS : 0.f;
-    const float stereoBase = preset ? preset->StereoBase : 0.f;
-    // Right-eye sep is +stereoBase * multiplier * sign, where sign is the
-    // feature-stacked EyeShiftSign() -- MirroredTarget / reflection passes
-    // flip it to -1 so the modified shader's eye offset lands the correct
-    // way for that pass. Same convention the matrix-patch path uses in
-    // Context11Proxy_Main.cpp:1178 (PatchBoundCBsForDraw).
-    const float sep        = stereoBase * mod.storedMultiplier * EyeShiftSign();
-    const float convTerm   = -(oneDivZPS + mod.storedConvergenceShift);
-    const float convSq     = convTerm * convTerm;
-    const float zNear      = mod.storedZNear;
+    const float e     = stereo::EyeSep() * mod.storedMultiplier * EyeShiftSign();
+    const float c     = stereo::ShaderConvergence(stereo::Convergence(), mod.storedConvergenceShift);
+    const float zNear = mod.storedZNear;
+    float k[8] = { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, zNear };
+    switch (gInfo.VertexShaderModificationMethod)
+    {
+    case 1:
+        k[2] = e; k[3] = -e * c;
+        break;
+    case 2:
+        k[0] = e; k[1] = c; k[3] = zNear;
+        break;
+    default:
+    {
+        float m22 = 0.f, m23 = 0.f;
+        if (!stereo::SceneZRow(m22, m23)) return false;
+        k[0] = 1.f; k[2] = -e * c / m23; k[3] = e * (1.f + c * m22 / m23);
+        break;
+    }
+    }
 
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    if (SUCCEEDED(m_real->Map(m_eyeInfoCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)) && mapped.pData)
-    {
-        float* f = reinterpret_cast<float*>(mapped.pData);
-        f[0] = sep; f[1] = convSq; f[2] = 0.f; f[3] = zNear;
-        m_real->Unmap(m_eyeInfoCB, 0);
-    }
+    if (FAILED(m_real->Map(m_eyeInfoCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)) || !mapped.pData) return false;
+    memcpy(mapped.pData, k, sizeof k);
+    m_real->Unmap(m_eyeInfoCB, 0);
+    return true;
 }
 
 // Called at the top of every right-eye Draw-closure replay. If the shader
@@ -427,8 +444,7 @@ bool Context11Proxy::BeginRightEyeShaderSwap(ID3D11VertexShader* vsAtDraw,
     const wiz3d::ModifiedVS11* mod = m_parent->LookupModifiedVS(vsAtDraw);
     if (!mod || !mod->vs) return false;
 
-    UpdateEyeInfoCB(*mod);
-    if (!m_eyeInfoCB) return false;    // CB creation failed; leave original VS alone
+    if (!UpdateEyeInfoCB(*mod)) return false;   // no constants; leave the original VS alone
 
     outOrig = vsAtDraw;
     outSlot = mod->cbIndex;
@@ -571,7 +587,8 @@ void Context11Proxy::EditRightCBs(bool compute)
         }
     }
     const StageIdx stages[2] = { compute ? ST_CS : ST_VS, ST_PS };
-    const float eyeShift = wiz3D_GetEffectiveEyeShift() * EyeShiftSign(), conv = stereo::Convergence();
+    // What the features' edits are built from: the separation, the draw's convergence and the scene camera's p00.
+    const float eyeShift = DrawEyeSep(false), conv = DrawConvergence(compute), p00 = stereo::SceneP00();
     int aspect = -1;   // the output's aspect, read once and only when an edit is due
     m_editAtDispatch = compute;
     m_editMovedOrigin = false;
@@ -590,7 +607,7 @@ void Context11Proxy::EditRightCBs(bool compute)
             if (!copy) continue;
             // 0.4.5 task #30: key the per-CB edit cache by the drawing shader's CRC
             // so two shaders sharing a CB don't inherit each other's edited bytes.
-            if (b->NeedsRightEdit(v, eyeShift, conv, info->crc32))
+            if (b->NeedsRightEdit(v, eyeShift, conv, p00, info->crc32))
             {
                 if (aspect < 0) aspect = OutputAtPresentAspect(compute) ? 1 : 0;
                 if (!aspect) return;
@@ -603,7 +620,7 @@ void Context11Proxy::EditRightCBs(bool compute)
                 m_editShader = nullptr;
                 // The moved copy holds only what is written here, so it is written edited or not.
                 if (edited || v) WriteRightConstants(b, m_editScratch.data(), m_editScratch.size(), v);
-                if (!m_editRetry) b->MarkRightEdited(v, eyeShift, conv, info->crc32);
+                if (!m_editRetry) b->MarkRightEdited(v, eyeShift, conv, p00, info->crc32);
             }
             if (v) BindRightCB(stages[s], slot, copy);
         }

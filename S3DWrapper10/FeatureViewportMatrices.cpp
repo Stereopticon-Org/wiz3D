@@ -4,7 +4,7 @@
 */
 
 // <ViewportMatrices Value="1"/>: camera matrices with the viewport folded in (world to pixel, pixel to world) are declared
-// camera matrices too, and take the eye offset scaled to pixels (Context11Proxy::ClassifyDeclaredMatrix).
+// camera matrices too, and take the clip-space shift scaled by the viewport's x scale (Context11Proxy::ClassifyDeclaredMatrix).
 
 #include "StdAfx.h"
 #include "ProfileFeature.h"
@@ -24,7 +24,7 @@ std::set<unsigned long long>  s_logged[2];   // shader registers already logged 
 unsigned                      s_forward = 0, s_inverse = 0, s_lost = 0, s_matched = 0;
 
 // F canonical row-vector (x column 0, w column 3), a forward projection to the viewport: the viewport's scale on x and y is
-// those columns' part along the w column, and what is left of x is the focal in pixels. sx: the x scale, for the log.
+// those columns' part along the w column (sx on x, the scale the shift takes), and what is left of x is the focal in pixels.
 bool ViewportShape(const float* F, float scene, float& focal, float& wn, float& sx, float& p00)
 {
     const float W[3] = { F[3], F[7], F[11] };
@@ -78,10 +78,10 @@ bool ViewportMatricesOn()
     return s_on;
 }
 
-bool ViewportFocal(const float* f, bool transposed, bool inverse, float scene, float& focal, float& wn)
+bool ViewportScale(const float* f, bool transposed, bool inverse, float scene, float& scale, float& wn)
 {
-    float F[16], sx, p00;
-    return ForwardOf(f, transposed, inverse, F) && ViewportShape(F, scene, focal, wn, sx, p00);
+    float F[16], focal, p00;
+    return ForwardOf(f, transposed, inverse, F) && ViewportShape(F, scene, focal, wn, scale, p00);
 }
 
 int ClassifyViewportMatrix(const float* f, float scene, bool rowsOnly, bool& transposed, DWORD crc, UINT slot, DWORD reg)

@@ -29,16 +29,15 @@ public:
         UINT n = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
         if (ctx.Recording()) n = ctx.GameScissorRects(m_rects);   // BatchRightEye: the recorder reads nothing back
         else ctx.Real()->RSGetScissorRects(&n, m_rects);
-        const float p00 = stereo::SceneP00();
         const UINT w = n ? TargetWidth(ctx) : 0;
-        if (!w || !(p00 > 0.f)) return;
-        // The NDC shift b + m41 / w: b far away, b (1 - C / n) at the near plane n (where z = 0, or 1 reversed).
-        const float b = wiz3D_GetEffectiveEyeShift() * ctx.EyeShiftSign() * p00;
+        if (!w) return;
+        // The NDC shift e (1 - C / w): b = e far away, b (1 - C / n) at the near plane n (where z = 0, or 1 reversed).
+        const float b = ctx.DrawEyeSep(false);
         float nearShift = b, m22 = 0.f, m23 = 0.f;
         if (stereo::SceneZRow(m22, m23))
         {
             const float zn = m23 < 0.f ? -m23 / m22 : m23 / (1.f - m22);
-            if (zn > 0.f && zn < 1e30f) nearShift = b * (1.f - stereo::Convergence() / zn);
+            if (zn > 0.f && zn < 1e30f) nearShift = b * (1.f - ctx.DrawConvergence(false) / zn);
         }
         const float half = 0.5f * (float)w;
         const LONG toRight = (LONG)ceilf((std::max)((std::max)(b, nearShift), 0.f) * half) + 1;

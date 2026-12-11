@@ -128,7 +128,8 @@ public:
 	// Anniversary Collection) where a shader has no world-pos input but a
 	// known depth tier (background ~ 0.0, sprites ~ 0.3, HUD ~ 0.0, etc.).
 	// NaN sentinel = unset; any finite value activates. Actual per-eye shift
-	// at render time is wiz3D_GetEffectiveEyeShift() * m_FixedDepth * EyeShiftSign().
+	// at render time is the frame's clip separation e (times the shader's
+	// Multiplier) * m_FixedDepth * EyeShiftSign() (Context11Proxy::DrawEyeSep).
 	float				m_FixedDepth;
 
 	// 0.5.0 <DepthFromCB CB="N" OffsetBytes="M"/> primitive: read depth live

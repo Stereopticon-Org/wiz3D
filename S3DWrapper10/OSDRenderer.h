@@ -156,9 +156,14 @@ private:
     // and auto-trigger the status fade. Avoids wiring a dedicated
     // callback through the shared KeyboardHook.
     unsigned  m_lastActivePreset = (unsigned)-1;
-    float     m_lastStereoBase   = -1.f;
-    float     m_lastOneDivZPS    = -1.f;
+    float     m_lastSeparation   = 0.f;
+    float     m_lastConvergence  = 0.f;
+    int       m_lastDepthAssist  = 0;
+    float     m_lastBudget       = 0.f;
     bool      m_lastSwapEyes     = false;
+    // The status text's last rebuild (GetTickCount64) and a setting change since.
+    ULONGLONG m_statusBuiltAt    = 0;
+    bool      m_statusDirty      = true;
 
     // Cached rendered text — skip re-blitting the DIB if content unchanged.
     wchar_t   m_lastStatus[128] = {};

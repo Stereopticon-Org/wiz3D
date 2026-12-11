@@ -4,7 +4,7 @@
 #include "Buffer10Proxy.h"
 #include "Device10Proxy.h"
 #include "proxy_factory.h"
-#include "../S3DAPI/GlobalData.h"
+#include "StereoState.h"
 #include <vector>
 
 #pragma comment(lib, "dxguid.lib")
@@ -15,8 +15,9 @@ namespace wiz3d
 // 4c10: same projection-matrix-shaped 4x4 float scan as Context11Proxy's
 // ApplyEyeShiftToCB. Duplicated here rather than shared because the DX11
 // version is static inside Context11Proxy.cpp; keeping it local keeps the
-// DX10 path independent of the DX11 .obj.
-static void ApplyEyeShiftToCB10(unsigned char* data, size_t byteCount, float eyeShift)
+// DX10 path independent of the DX11 .obj. Each hit takes the forward shift
+// x += eyeShift * (w - conv) (stereo::ShiftMatrix).
+static void ApplyEyeShiftToCB10(unsigned char* data, size_t byteCount, float eyeShift, float conv)
 {
     if (eyeShift == 0.f) return;
     constexpr size_t kMat4Bytes = 16 * sizeof(float);
@@ -28,7 +29,7 @@ static void ApplyEyeShiftToCB10(unsigned char* data, size_t byteCount, float eye
         if (f[15] != 0.f) continue;
         if (f[0]  == 0.f) continue;
         if (f[5]  == 0.f) continue;
-        f[8] += eyeShift * f[0];
+        stereo::ShiftMatrix(f, false, eyeShift, conv);
     }
 }
 
@@ -43,7 +44,7 @@ struct EyeShiftMatrix10
 };
 
 static void ApplyTargetedEyeShiftToCB10(unsigned char* data, size_t byteCount,
-                                        float eyeShift,
+                                        float eyeShift, float conv,
                                         const std::vector<EyeShiftMatrix10>& matrices)
 {
     if (eyeShift == 0.f || matrices.empty()) return;
@@ -54,10 +55,8 @@ static void ApplyTargetedEyeShiftToCB10(unsigned char* data, size_t byteCount,
         size_t base = size_t(m.matrixRegister) * kRegBytes;
         if (base + kMat4Bytes > byteCount) continue;
         float* f = reinterpret_cast<float*>(data + base);
-        float xScale = f[0];
-        if (xScale == 0.f) continue;
-        if (m.matrixIsTransposed) f[2] += eyeShift * xScale;
-        else                      f[8] += eyeShift * xScale;
+        if (f[0] == 0.f) continue;
+        stereo::ShiftMatrix(f, m.matrixIsTransposed != FALSE, eyeShift, conv);
     }
 }
 
@@ -235,17 +234,17 @@ void STDMETHODCALLTYPE Buffer10Proxy::Unmap()
                     if (SUCCEEDED(self->m_real->Map(mt, 0, &mapped)) && mapped)
                     {
                         memcpy(mapped, bytes.data(), bytes.size());
-                        float eyeShift = wiz3D_GetEffectiveEyeShift();
+                        const float eyeShift = stereo::EyeSep(), conv = stereo::Convergence();
                         if (!targets.empty())
                         {
                             ApplyTargetedEyeShiftToCB10(
                                 static_cast<unsigned char*>(mapped),
-                                bytes.size(), eyeShift, targets);
+                                bytes.size(), eyeShift, conv, targets);
                         }
                         else
                         {
                             ApplyEyeShiftToCB10(static_cast<unsigned char*>(mapped),
-                                                bytes.size(), eyeShift);
+                                                bytes.size(), eyeShift, conv);
                         }
                         self->m_real->Unmap();
                     }

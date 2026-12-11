@@ -52,7 +52,8 @@ public:
         if ((size_t)s_rayOffset + (size_t)m_count * 16 > size) return false;
         CameraMove cam;
         if (!ctx.BoundCameraMove(cam)) { ++m_skipped; ctx.RetryEdit(); return false; }
-        const float bs = wiz3D_GetEffectiveEyeShift() * ctx.EyeShiftSign() * cam.p00;
+        // The rays move by the clip separation e across half the screen's span (c1 - c0).
+        const float bs = ctx.DrawEyeSep(false);
         const float* c0 = (const float*)(data + s_rayOffset);
         const float* c1 = (const float*)(data + s_rayOffset + 16);
         const float delta[3] = { -bs * (c1[0] - c0[0]) * 0.5f, -bs * (c1[1] - c0[1]) * 0.5f, -bs * (c1[2] - c0[2]) * 0.5f };
